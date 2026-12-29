@@ -1,0 +1,585 @@
+//! blood-wallpaper: ultra-light native 3D live wallpaper for Windows 10/11.
+//!
+//! Usage: blood-wallpaper.exe [model.glb] [--material ceramic|chrome|glass|gold]
+//!
+//! Loop design (one thread):
+//! * Visible:  render, then sleep on a high-resolution waitable timer while still waking for
+//!             messages. 60 FPS while the cursor moves over the desktop, easing to 30 FPS idle.
+//! * Hidden:   (desktop covered, session locked, display off) block in `WaitMessage`: 0% CPU/GPU.
+//!             WinEvents (foreground / minimize / move) and a slow timer wake it to re-check.
+
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod desktop;
+mod mesh;
+mod occlusion;
+mod renderer;
+mod scene;
+mod textures;
+mod tray;
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use renderer::{Framing, Renderer};
+use scene::{FrameInput, FrameUniforms, SceneState};
+use textures::Material;
+
+use windows::core::{w, PCWSTR};
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Gdi::{MonitorFromPoint, GetMonitorInfoW, MONITORINFO, MONITOR_DEFAULTTOPRIMARY};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
+use windows::Win32::System::Power::RegisterPowerSettingNotification;
+use windows::Win32::System::RemoteDesktop::{WTSRegisterSessionNotification, NOTIFY_FOR_THIS_SESSION};
+use windows::Win32::System::SystemServices::GUID_CONSOLE_DISPLAY_STATE;
+use windows::Win32::System::Threading::*;
+use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
+use windows::Win32::UI::HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
+use windows::Win32::UI::WindowsAndMessaging::*;
+
+// ------------------------------------------------------------------------------- shared flags
+// Written by the window procedure / WinEvent callback, read by the loop. No locks, no heap.
+
+static QUIT: AtomicBool = AtomicBool::new(false);
+static RELOAD: AtomicBool = AtomicBool::new(false);
+static DISPLAY_CHANGED: AtomicBool = AtomicBool::new(false);
+static SHELL_RESTARTED: AtomicBool = AtomicBool::new(false);
+static OCCLUSION_DIRTY: AtomicBool = AtomicBool::new(true);
+static SESSION_LOCKED: AtomicBool = AtomicBool::new(false);
+static DISPLAY_OFF: AtomicBool = AtomicBool::new(false);
+static mut WM_TASKBAR_CREATED: u32 = 0;
+
+const TIMER_OCCLUSION: usize = 1;
+const TIMER_DEBOUNCE: usize = 2;
+const OCCLUSION_POLL_MS: u32 = 1500;
+const OCCLUSION_DEBOUNCE_S: f64 = 0.12;
+
+const ACTIVE_FPS: f64 = 60.0;
+const IDLE_FPS: f64 = 30.0;
+const ACTIVE_HOLD_S: f64 = 1.2;
+
+pub fn log(msg: &str) {
+    let mut wide: Vec<u16> = "[blood-wallpaper] ".encode_utf16().collect();
+    wide.extend(msg.encode_utf16());
+    wide.extend_from_slice(&[13, 10, 0]);
+    unsafe { windows::Win32::System::Diagnostics::Debug::OutputDebugStringW(PCWSTR(wide.as_ptr())) };
+}
+
+// ------------------------------------------------------------------------------- window procs
+
+unsafe extern "system" fn control_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    match msg {
+        tray::WM_TRAY => {
+            let ev = (lp.0 & 0xFFFF) as u32;
+            if ev == WM_RBUTTONUP || ev == WM_CONTEXTMENU || ev == WM_LBUTTONUP {
+                match tray::show_menu(hwnd) {
+                    tray::CMD_RELOAD => RELOAD.store(true, Ordering::Relaxed),
+                    tray::CMD_EXIT => QUIT.store(true, Ordering::Relaxed),
+                    _ => {}
+                }
+            }
+            LRESULT(0)
+        }
+        WM_TIMER => {
+            if wp.0 == TIMER_DEBOUNCE {
+                let _ = KillTimer(hwnd, TIMER_DEBOUNCE);
+            }
+            OCCLUSION_DIRTY.store(true, Ordering::Relaxed);
+            LRESULT(0)
+        }
+        WM_DISPLAYCHANGE | WM_DPICHANGED | WM_SETTINGCHANGE => {
+            DISPLAY_CHANGED.store(true, Ordering::Relaxed);
+            OCCLUSION_DIRTY.store(true, Ordering::Relaxed);
+            LRESULT(0)
+        }
+        WM_WTSSESSION_CHANGE => {
+            match wp.0 as u32 {
+                WTS_SESSION_LOCK => SESSION_LOCKED.store(true, Ordering::Relaxed),
+                WTS_SESSION_UNLOCK => SESSION_LOCKED.store(false, Ordering::Relaxed),
+                _ => {}
+            }
+            OCCLUSION_DIRTY.store(true, Ordering::Relaxed);
+            LRESULT(0)
+        }
+        WM_POWERBROADCAST => {
+            if wp.0 as u32 == PBT_POWERSETTINGCHANGE && lp.0 != 0 {
+                let setting = &*(lp.0 as *const windows::Win32::System::Power::POWERBROADCAST_SETTING);
+                if setting.PowerSetting == GUID_CONSOLE_DISPLAY_STATE {
+                    // 0 = off, 1 = on, 2 = dimmed
+                    DISPLAY_OFF.store(setting.Data[0] == 0, Ordering::Relaxed);
+                    OCCLUSION_DIRTY.store(true, Ordering::Relaxed);
+                }
+            }
+            LRESULT(1)
+        }
+        WM_CLOSE | WM_ENDSESSION => {
+            QUIT.store(true, Ordering::Relaxed);
+            LRESULT(0)
+        }
+        _ => {
+            if msg != 0 && msg == WM_TASKBAR_CREATED {
+                SHELL_RESTARTED.store(true, Ordering::Relaxed);
+                return LRESULT(0);
+            }
+            DefWindowProcW(hwnd, msg, wp, lp)
+        }
+    }
+}
+
+unsafe extern "system" fn surface_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    match msg {
+        WM_ERASEBKGND => LRESULT(1), // D3D owns every pixel
+        WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+        WM_NCHITTEST => LRESULT(HTTRANSPARENT as isize),
+        _ => DefWindowProcW(hwnd, msg, wp, lp),
+    }
+}
+
+unsafe extern "system" fn win_event(
+    _hook: HWINEVENTHOOK,
+    event: u32,
+    _hwnd: HWND,
+    id_object: i32,
+    id_child: i32,
+    _thread: u32,
+    _time: u32,
+) {
+    // Ignore caret / cursor / child-object noise; only whole-window changes matter.
+    if event == EVENT_OBJECT_LOCATIONCHANGE && (id_object != OBJID_WINDOW.0 || id_child != CHILDID_SELF as i32) {
+        return;
+    }
+    OCCLUSION_DIRTY.store(true, Ordering::Relaxed);
+}
+
+// ------------------------------------------------------------------------------- helpers
+
+fn qpc() -> i64 {
+    let mut v = 0i64;
+    unsafe {
+        let _ = QueryPerformanceCounter(&mut v);
+    }
+    v
+}
+
+fn primary_monitor() -> RECT {
+    unsafe {
+        let mon = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
+        let mut mi = MONITORINFO { cbSize: core::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        if GetMonitorInfoW(mon, &mut mi).as_bool() {
+            mi.rcMonitor
+        } else {
+            desktop::virtual_screen()
+        }
+    }
+}
+
+fn framing() -> Framing {
+    Framing { surface: desktop::virtual_screen(), primary: primary_monitor() }
+}
+
+struct Args {
+    model: Option<PathBuf>,
+    material: Material,
+}
+
+fn parse_args() -> Args {
+    let mut model = None;
+    let mut material = Material::Ceramic;
+    let mut it = std::env::args().skip(1);
+    while let Some(a) = it.next() {
+        if a == "--material" {
+            if let Some(m) = it.next().as_deref().and_then(Material::from_arg) {
+                material = m;
+            }
+        } else if let Some(m) = a.strip_prefix("--material=").and_then(Material::from_arg) {
+            material = m;
+        } else if a.to_ascii_lowercase().ends_with(".glb") {
+            model = Some(PathBuf::from(a));
+        }
+    }
+    Args { model, material }
+}
+
+/// Explicit path, else `model.glb` beside the exe, else `assets/model.glb` in the working dir.
+fn find_model(explicit: &Option<PathBuf>) -> Option<PathBuf> {
+    if let Some(p) = explicit {
+        return Some(p.clone());
+    }
+    let beside = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("model.glb")));
+    [beside, Some(PathBuf::from("assets").join("model.glb"))]
+        .into_iter()
+        .flatten()
+        .find(|p| p.is_file())
+}
+
+fn load_mesh(path: Option<&Path>) -> mesh::MeshData {
+    if let Some(p) = path {
+        match mesh::load_glb(p) {
+            Ok(m) => {
+                log(&format!("loaded {} ({} triangles)", p.display(), m.mesh_index_count / 3));
+                return m;
+            }
+            Err(e) => log(&format!("model load failed, using procedural torus knot: {e}")),
+        }
+    }
+    mesh::torus_knot()
+}
+
+/// Trim the working set after startup / reloads (CPU-side texture + mesh copies are gone).
+fn trim_memory() {
+    unsafe {
+        let _ = windows::Win32::System::ProcessStatus::K32EmptyWorkingSet(GetCurrentProcess());
+    }
+}
+
+/// Windows 11 "efficiency mode": EcoQoS scheduling for a background app.
+fn enable_eco_qos() {
+    unsafe {
+        let state = PROCESS_POWER_THROTTLING_STATE {
+            Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+            ControlMask: PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+            StateMask: PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+        };
+        let _ = SetProcessInformation(
+            GetCurrentProcess(),
+            ProcessPowerThrottling,
+            &state as *const _ as *const _,
+            core::mem::size_of::<PROCESS_POWER_THROTTLING_STATE>() as u32,
+        );
+        let _ = SetPriorityClass(GetCurrentProcess(), BELOW_NORMAL_PRIORITY_CLASS);
+    }
+}
+
+fn register_class(name: PCWSTR, proc_: WNDPROC) -> windows::core::Result<()> {
+    unsafe {
+        let hinst = GetModuleHandleW(None)?;
+        let wc = WNDCLASSEXW {
+            cbSize: core::mem::size_of::<WNDCLASSEXW>() as u32,
+            lpfnWndProc: proc_,
+            hInstance: hinst.into(),
+            lpszClassName: name,
+            hCursor: LoadCursorW(None, IDC_ARROW)?,
+            ..Default::default()
+        };
+        if RegisterClassExW(&wc) == 0 {
+            return Err(windows::core::Error::from_win32());
+        }
+        Ok(())
+    }
+}
+
+fn create_surface_window() -> windows::core::Result<HWND> {
+    unsafe {
+        let hinst = GetModuleHandleW(None)?;
+        let vs = desktop::virtual_screen();
+        CreateWindowExW(
+            WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+            w!("BloodWallpaperSurface"),
+            w!("Blood Wallpaper"),
+            WS_POPUP,
+            vs.left,
+            vs.top,
+            vs.right - vs.left,
+            vs.bottom - vs.top,
+            None,
+            None,
+            hinst,
+            None,
+        )
+    }
+}
+
+/// Create the surface window, hook it into the desktop, and build the renderer.
+fn build_surface(material: Material, mesh: &mesh::MeshData) -> Option<(HWND, desktop::DesktopHost, Renderer)> {
+    let host = desktop::locate()?;
+    let hwnd = create_surface_window().ok()?;
+    if let Err(e) = desktop::attach(hwnd, &host) {
+        log(&format!("desktop attach failed: {e}"));
+        unsafe {
+            let _ = DestroyWindow(hwnd);
+        }
+        return None;
+    }
+    match Renderer::new(hwnd, framing(), material, mesh) {
+        Ok(r) => {
+            log(&format!("renderer ready (flip model: {}, layout: {:?})", r.is_flip_model(), host.layout));
+            Some((hwnd, host, r))
+        }
+        Err(e) => {
+            log(&format!("renderer init failed: {e}"));
+            unsafe {
+                let _ = DestroyWindow(hwnd);
+            }
+            None
+        }
+    }
+}
+
+// ------------------------------------------------------------------------------- main
+
+fn main() {
+    unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    }
+
+    // Single instance.
+    let _instance = unsafe { CreateMutexW(None, true, w!("Local\\BloodWallpaper.SingleInstance")) };
+    if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+        return;
+    }
+
+    if let Err(e) = run() {
+        log(&format!("fatal: {e}"));
+        unsafe {
+            MessageBoxW(None, w!("Blood Wallpaper could not start. See DebugView for details."), w!("Blood Wallpaper"), MB_ICONERROR);
+        }
+    }
+    desktop::refresh_static_wallpaper();
+}
+
+fn run() -> windows::core::Result<()> {
+    let args = parse_args();
+    enable_eco_qos();
+
+    register_class(w!("BloodWallpaperControl"), Some(control_proc))?;
+    register_class(w!("BloodWallpaperSurface"), Some(surface_proc))?;
+    unsafe {
+        WM_TASKBAR_CREATED = RegisterWindowMessageW(w!("TaskbarCreated"));
+    }
+
+    // Hidden top-level control window: tray, broadcasts (display / TaskbarCreated), timers.
+    let control = unsafe {
+        CreateWindowExW(
+            WS_EX_TOOLWINDOW,
+            w!("BloodWallpaperControl"),
+            w!("Blood Wallpaper Control"),
+            WS_POPUP,
+            0,
+            0,
+            0,
+            0,
+            None,
+            None,
+            GetModuleHandleW(None)?,
+            None,
+        )?
+    };
+    tray::add(control);
+    unsafe {
+        let _ = WTSRegisterSessionNotification(control, NOTIFY_FOR_THIS_SESSION);
+        let _ = RegisterPowerSettingNotification(HANDLE(control.0), &GUID_CONSOLE_DISPLAY_STATE, DEVICE_NOTIFY_WINDOW_HANDLE);
+        SetTimer(control, TIMER_OCCLUSION, OCCLUSION_POLL_MS, None);
+    }
+
+    // Out-of-context WinEvent hooks (delivered through our message queue; not a mouse hook).
+    let hooks: [HWINEVENTHOOK; 3] = unsafe {
+        [
+            SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None, Some(win_event), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS),
+            SetWinEventHook(EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND, None, Some(win_event), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS),
+            SetWinEventHook(EVENT_OBJECT_DESTROY, EVENT_OBJECT_LOCATIONCHANGE, None, Some(win_event), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS),
+        ]
+    };
+
+    let mut model_path = find_model(&args.model);
+    let mut mesh = load_mesh(model_path.as_deref());
+    let (mut surface, mut host, mut renderer) =
+        build_surface(args.material, &mesh).ok_or_else(|| windows::core::Error::from(E_FAIL))?;
+    // CPU-side mesh is only needed again for device-loss rebuilds; keep it (small) and trim pages.
+    trim_memory();
+
+    // High-resolution waitable timer for frame pacing (falls back to the classic timer).
+    let timer = unsafe {
+        CreateWaitableTimerExW(None, PCWSTR::null(), CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS.0)
+            .or_else(|_| CreateWaitableTimerExW(None, PCWSTR::null(), 0, TIMER_ALL_ACCESS.0))?
+    };
+
+    let mut freq = 0i64;
+    unsafe {
+        let _ = QueryPerformanceFrequency(&mut freq);
+    }
+    let freq = freq as f64;
+
+    let mut state = SceneState::default();
+    let mut uniforms = FrameUniforms::default();
+    let mut input = FrameInput::default();
+    let mut fr = framing();
+
+    let start = qpc();
+    let mut last = start;
+    let mut scene_time = 0.0f64;
+    let mut last_move = -10.0f64;
+    let mut last_cursor = POINT { x: i32::MIN, y: i32::MIN };
+    let mut target = (0.0f32, 0.0f32);
+    let mut interval = 1.0 / IDLE_FPS;
+    let mut hidden = false;
+    let mut last_check = -1.0f64;
+    let mut msg = MSG::default();
+    let mut next_due = 0i64;
+
+    'main: loop {
+        // ---- drain the message queue
+        unsafe {
+            while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                if msg.message == WM_QUIT {
+                    break 'main;
+                }
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+        if QUIT.load(Ordering::Relaxed) {
+            break;
+        }
+        let now_s = (qpc() - start) as f64 / freq;
+
+        // ---- explorer restarted (our parent died with it) or window vanished
+        if SHELL_RESTARTED.swap(false, Ordering::Relaxed) || !unsafe { IsWindow(surface) }.as_bool() {
+            tray::add(control);
+            let old_surface = surface;
+            match build_surface(args.material, &mesh) {
+                Some((s, h, r)) => {
+                    renderer = r; // old renderer (dead swap chain) is released here
+                    surface = s;
+                    host = h;
+                    fr = framing();
+                    unsafe {
+                        let _ = DestroyWindow(old_surface);
+                    }
+                }
+                None => {
+                    // Explorer not ready yet: wait for the next broadcast / timer tick.
+                    SHELL_RESTARTED.store(true, Ordering::Relaxed);
+                    unsafe {
+                        let _ = WaitMessage();
+                    }
+                    continue;
+                }
+            }
+        }
+
+        // ---- display layout changed
+        if DISPLAY_CHANGED.swap(false, Ordering::Relaxed) {
+            fr = framing();
+            let _ = desktop::reposition(surface, &host);
+            if let Err(e) = renderer.resize(fr) {
+                log(&format!("resize failed: {e}"));
+            }
+        }
+
+        // ---- reload model from the tray
+        if RELOAD.swap(false, Ordering::Relaxed) {
+            model_path = find_model(&args.model).or(model_path);
+            mesh = load_mesh(model_path.as_deref());
+            if let Err(e) = renderer.upload_mesh(&mesh) {
+                log(&format!("mesh upload failed: {e}"));
+            }
+            trim_memory();
+        }
+
+        // ---- occlusion (event-driven, debounced)
+        if OCCLUSION_DIRTY.load(Ordering::Relaxed) {
+            if now_s - last_check >= OCCLUSION_DEBOUNCE_S {
+                OCCLUSION_DIRTY.store(false, Ordering::Relaxed);
+                last_check = now_s;
+                let ignore = [surface, control, host.parent, host.progman];
+                hidden = SESSION_LOCKED.load(Ordering::Relaxed)
+                    || DISPLAY_OFF.load(Ordering::Relaxed)
+                    || occlusion::desktop_hidden(ignore);
+            } else {
+                unsafe {
+                    SetTimer(control, TIMER_DEBOUNCE, (OCCLUSION_DEBOUNCE_S * 1000.0) as u32 + 5, None);
+                }
+            }
+        }
+
+        if hidden {
+            // 0% CPU / GPU: block until any message (WinEvent, timer, tray, broadcast).
+            unsafe {
+                let _ = WaitMessage();
+            }
+            last = qpc(); // no time jump when we resume
+            continue;
+        }
+
+        // ---- frame pacing: a message may wake us early; sleep the rest, still waking for messages
+        let now_ticks = qpc();
+        if now_ticks < next_due {
+            let wait = (next_due - now_ticks) as f64 / freq;
+            if wait > 0.0005 {
+                let due = -((wait * 10_000_000.0) as i64); // relative, 100 ns units
+                unsafe {
+                    if SetWaitableTimer(timer, &due, 0, None, None, false).is_ok() {
+                        let _ = MsgWaitForMultipleObjectsEx(Some(&[timer]), INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+                    }
+                }
+                continue;
+            }
+        }
+
+        // ---- frame
+        let frame_start = qpc();
+        let dt = ((frame_start - last) as f64 / freq).min(0.1);
+        last = frame_start;
+        scene_time += dt;
+
+        let mut pt = POINT::default();
+        if unsafe { GetCursorPos(&mut pt) }.is_ok() && (pt.x != last_cursor.x || pt.y != last_cursor.y) {
+            last_cursor = pt;
+            let over = unsafe { WindowFromPoint(pt) };
+            if desktop::is_desktop_window(over, &host, surface) {
+                last_move = now_s;
+                let p = fr.primary;
+                let hw = ((p.right - p.left) as f32 * 0.5).max(1.0);
+                let hh = ((p.bottom - p.top) as f32 * 0.5).max(1.0);
+                let cx = (p.left + p.right) as f32 * 0.5;
+                let cy = (p.top + p.bottom) as f32 * 0.5;
+                target = (((pt.x as f32 - cx) / hw).clamp(-1.0, 1.0), (-(pt.y as f32 - cy) / hh).clamp(-1.0, 1.0));
+            }
+        }
+
+        input.time = scene_time as f32;
+        input.dt = dt as f32;
+        input.mouse_x = target.0;
+        input.mouse_y = target.1;
+        scene::step(&input, &mut state, &mut uniforms);
+
+        if let Err(e) = renderer.render(&uniforms) {
+            log(&format!("device lost ({e}); rebuilding"));
+            drop(renderer);
+            match Renderer::new(surface, fr, args.material, &mesh) {
+                Ok(r) => renderer = r,
+                Err(e) => {
+                    log(&format!("rebuild failed: {e}"));
+                    return Err(e);
+                }
+            }
+        }
+
+        // ---- adaptive FPS: 60 while the cursor moves over the desktop, ease to 30 when idle
+        let active = now_s - last_move < ACTIVE_HOLD_S;
+        let goal = if active { 1.0 / ACTIVE_FPS } else { 1.0 / IDLE_FPS };
+        let ease = if goal < interval { 1.0 } else { (dt * 1.5).min(1.0) }; // snap up, glide down
+        interval += (goal - interval) * ease;
+
+        next_due = frame_start + (interval * freq) as i64;
+    }
+
+    // ---- shutdown
+    unsafe {
+        for h in hooks {
+            if !h.is_invalid() {
+                let _ = UnhookWinEvent(h);
+            }
+        }
+        let _ = KillTimer(control, TIMER_OCCLUSION);
+        let _ = CloseHandle(timer);
+    }
+    tray::remove(control);
+    drop(renderer);
+    unsafe {
+        let _ = DestroyWindow(surface);
+        let _ = DestroyWindow(control);
+    }
+    Ok(())
+}

@@ -1,0 +1,571 @@
+//! Direct3D 11 renderer: one pipeline, one draw call per frame, nothing allocated per frame.
+
+use crate::mesh::{MeshData, Vertex};
+use crate::scene::FrameUniforms;
+use crate::textures::{self, Material};
+use windows::core::{s, Interface, PCSTR};
+use windows::Win32::Foundation::{HMODULE, HWND, RECT};
+use windows::Win32::Graphics::Direct3D::Fxc::{D3DCompile, D3DCOMPILE_ENABLE_STRICTNESS, D3DCOMPILE_OPTIMIZATION_LEVEL3};
+use windows::Win32::Graphics::Direct3D::*;
+use windows::Win32::Graphics::Direct3D11::*;
+use windows::Win32::Graphics::Dxgi::Common::*;
+use windows::Win32::Graphics::Dxgi::*;
+
+const SHADER_SRC: &str = include_str!("../shaders/wallpaper.hlsl");
+
+/// Constant buffer b1 (written on start / resize only).
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct CameraCb {
+    view_proj: [f32; 16],
+    eye_pos: [f32; 4],
+    bg_top: [f32; 4],
+    bg_bottom: [f32; 4],
+    rim_color: [f32; 4],
+    screen: [f32; 4],
+}
+const _: () = assert!(core::mem::size_of::<CameraCb>() == 144);
+
+/// Where the primary monitor sits inside the virtual screen (pixels), so the object is framed on it.
+#[derive(Clone, Copy, Debug)]
+pub struct Framing {
+    pub surface: RECT,
+    pub primary: RECT,
+}
+
+pub struct Renderer {
+    device: ID3D11Device,
+    ctx: ID3D11DeviceContext,
+    swap: IDXGISwapChain1,
+    rtv: Option<ID3D11RenderTargetView>,
+    dsv: Option<ID3D11DepthStencilView>,
+    vb: Option<ID3D11Buffer>,
+    ib: Option<ID3D11Buffer>,
+    cb_frame: ID3D11Buffer,
+    cb_camera: ID3D11Buffer,
+    // Kept alive for the pipeline's lifetime (bound once).
+    _vs: ID3D11VertexShader,
+    _ps: ID3D11PixelShader,
+    _layout: ID3D11InputLayout,
+    _matcap: ID3D11ShaderResourceView,
+    _normal: ID3D11ShaderResourceView,
+    _samplers: [Option<ID3D11SamplerState>; 2],
+    _raster: ID3D11RasterizerState,
+    _depth: ID3D11DepthStencilState,
+    index_count: u32,
+    width: u32,
+    height: u32,
+    flip_model: bool,
+    material: Material,
+    framing: Framing,
+}
+
+fn compile(entry: PCSTR, target: PCSTR) -> windows::core::Result<ID3DBlob> {
+    let mut code: Option<ID3DBlob> = None;
+    let mut errors: Option<ID3DBlob> = None;
+    let hr = unsafe {
+        D3DCompile(
+            SHADER_SRC.as_ptr() as *const _,
+            SHADER_SRC.len(),
+            s!("wallpaper.hlsl"),
+            None,
+            None,
+            entry,
+            target,
+            D3DCOMPILE_ENABLE_STRICTNESS | D3DCOMPILE_OPTIMIZATION_LEVEL3,
+            0,
+            &mut code,
+            Some(&mut errors),
+        )
+    };
+    if let Err(e) = hr {
+        if let Some(err) = errors {
+            let msg = unsafe {
+                std::slice::from_raw_parts(err.GetBufferPointer() as *const u8, err.GetBufferSize())
+            };
+            crate::log(&format!("shader compile error: {}", String::from_utf8_lossy(msg)));
+        }
+        return Err(e);
+    }
+    code.ok_or_else(|| windows::core::Error::from(windows::Win32::Foundation::E_FAIL))
+}
+
+fn blob_bytes(b: &ID3DBlob) -> &[u8] {
+    unsafe { std::slice::from_raw_parts(b.GetBufferPointer() as *const u8, b.GetBufferSize()) }
+}
+
+fn create_device() -> windows::core::Result<(ID3D11Device, ID3D11DeviceContext)> {
+    let levels = [D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_10_0];
+    let flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_SINGLETHREADED;
+    for driver in [D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP] {
+        let mut device = None;
+        let mut ctx = None;
+        let r = unsafe {
+            D3D11CreateDevice(
+                None,
+                driver,
+                HMODULE::default(),
+                flags,
+                Some(&levels),
+                D3D11_SDK_VERSION,
+                Some(&mut device),
+                None,
+                Some(&mut ctx),
+            )
+        };
+        if r.is_ok() {
+            if let (Some(d), Some(c)) = (device, ctx) {
+                return Ok((d, c));
+            }
+        }
+    }
+    Err(windows::Win32::Foundation::E_FAIL.into())
+}
+
+fn create_swapchain(device: &ID3D11Device, hwnd: HWND, w: u32, h: u32) -> windows::core::Result<(IDXGISwapChain1, bool)> {
+    unsafe {
+        let dxgi_device: IDXGIDevice1 = device.cast()?;
+        // One queued frame: lowest latency and the smallest memory footprint.
+        let _ = dxgi_device.SetMaximumFrameLatency(1);
+        let adapter = dxgi_device.GetAdapter()?;
+        let factory: IDXGIFactory2 = adapter.GetParent()?;
+
+        let mut desc = DXGI_SWAP_CHAIN_DESC1 {
+            Width: w,
+            Height: h,
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            Stereo: false.into(),
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
+            BufferCount: 2,
+            Scaling: DXGI_SCALING_STRETCH,
+            SwapEffect: DXGI_SWAP_EFFECT_FLIP_DISCARD,
+            AlphaMode: DXGI_ALPHA_MODE_IGNORE,
+            Flags: 0,
+        };
+        let swap = match factory.CreateSwapChainForHwnd(device, hwnd, &desc, None, None) {
+            Ok(s) => (s, true),
+            Err(_) => {
+                // Older drivers / unusual parents: fall back to the blt model.
+                desc.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
+                desc.BufferCount = 1;
+                (factory.CreateSwapChainForHwnd(device, hwnd, &desc, None, None)?, false)
+            }
+        };
+        let _ = factory.MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER | DXGI_MWA_NO_WINDOW_CHANGES);
+        Ok(swap)
+    }
+}
+
+impl Renderer {
+    pub fn new(hwnd: HWND, framing: Framing, material: Material, mesh: &MeshData) -> windows::core::Result<Self> {
+        let (device, ctx) = create_device()?;
+        let w = (framing.surface.right - framing.surface.left).max(1) as u32;
+        let h = (framing.surface.bottom - framing.surface.top).max(1) as u32;
+        let (swap, flip_model) = create_swapchain(&device, hwnd, w, h)?;
+
+        unsafe {
+            // ---- shaders + input layout
+            let vs_blob = compile(s!("vs_main"), s!("vs_4_0"))?;
+            let ps_blob = compile(s!("ps_main"), s!("ps_4_0"))?;
+            let mut vs = None;
+            device.CreateVertexShader(blob_bytes(&vs_blob), None, Some(&mut vs))?;
+            let mut ps = None;
+            device.CreatePixelShader(blob_bytes(&ps_blob), None, Some(&mut ps))?;
+            let vs = vs.ok_or(windows::Win32::Foundation::E_FAIL)?;
+            let ps = ps.ok_or(windows::Win32::Foundation::E_FAIL)?;
+
+            let elements = [
+                D3D11_INPUT_ELEMENT_DESC {
+                    SemanticName: s!("POSITION"),
+                    SemanticIndex: 0,
+                    Format: DXGI_FORMAT_R32G32B32_FLOAT,
+                    InputSlot: 0,
+                    AlignedByteOffset: 0,
+                    InputSlotClass: D3D11_INPUT_PER_VERTEX_DATA,
+                    InstanceDataStepRate: 0,
+                },
+                D3D11_INPUT_ELEMENT_DESC {
+                    SemanticName: s!("NORMAL"),
+                    SemanticIndex: 0,
+                    Format: DXGI_FORMAT_R32G32B32_FLOAT,
+                    InputSlot: 0,
+                    AlignedByteOffset: 12,
+                    InputSlotClass: D3D11_INPUT_PER_VERTEX_DATA,
+                    InstanceDataStepRate: 0,
+                },
+                D3D11_INPUT_ELEMENT_DESC {
+                    SemanticName: s!("TEXCOORD"),
+                    SemanticIndex: 0,
+                    Format: DXGI_FORMAT_R32G32_FLOAT,
+                    InputSlot: 0,
+                    AlignedByteOffset: 24,
+                    InputSlotClass: D3D11_INPUT_PER_VERTEX_DATA,
+                    InstanceDataStepRate: 0,
+                },
+            ];
+            let mut layout = None;
+            device.CreateInputLayout(&elements, blob_bytes(&vs_blob), Some(&mut layout))?;
+            let layout = layout.ok_or(windows::Win32::Foundation::E_FAIL)?;
+
+            // ---- constant buffers
+            let cb_frame = Self::dynamic_cb(&device, core::mem::size_of::<FrameUniforms>() as u32)?;
+            let cb_camera = Self::dynamic_cb(&device, core::mem::size_of::<CameraCb>() as u32)?;
+
+            // ---- textures (generated once, CPU copies dropped right after upload)
+            let matcap = {
+                let px = textures::build_matcap(material);
+                Self::texture(&device, textures::MATCAP_SIZE, &[px])?
+            };
+            let normal = {
+                let mips = textures::build_normal_map();
+                Self::texture(&device, textures::NORMAL_SIZE, &mips)?
+            };
+
+            // ---- fixed-function state
+            let mut clamp = None;
+            device.CreateSamplerState(
+                &D3D11_SAMPLER_DESC {
+                    Filter: D3D11_FILTER_MIN_MAG_MIP_LINEAR,
+                    AddressU: D3D11_TEXTURE_ADDRESS_CLAMP,
+                    AddressV: D3D11_TEXTURE_ADDRESS_CLAMP,
+                    AddressW: D3D11_TEXTURE_ADDRESS_CLAMP,
+                    MaxLOD: f32::MAX,
+                    ComparisonFunc: D3D11_COMPARISON_NEVER,
+                    ..Default::default()
+                },
+                Some(&mut clamp),
+            )?;
+            let mut wrap = None;
+            device.CreateSamplerState(
+                &D3D11_SAMPLER_DESC {
+                    Filter: D3D11_FILTER_MIN_MAG_MIP_LINEAR,
+                    AddressU: D3D11_TEXTURE_ADDRESS_WRAP,
+                    AddressV: D3D11_TEXTURE_ADDRESS_WRAP,
+                    AddressW: D3D11_TEXTURE_ADDRESS_WRAP,
+                    MaxLOD: f32::MAX,
+                    ComparisonFunc: D3D11_COMPARISON_NEVER,
+                    ..Default::default()
+                },
+                Some(&mut wrap),
+            )?;
+
+            let mut raster = None;
+            device.CreateRasterizerState(
+                &D3D11_RASTERIZER_DESC {
+                    FillMode: D3D11_FILL_SOLID,
+                    CullMode: D3D11_CULL_NONE,
+                    DepthClipEnable: true.into(),
+                    ..Default::default()
+                },
+                Some(&mut raster),
+            )?;
+            let raster = raster.ok_or(windows::Win32::Foundation::E_FAIL)?;
+
+            let mut depth = None;
+            device.CreateDepthStencilState(
+                &D3D11_DEPTH_STENCIL_DESC {
+                    DepthEnable: true.into(),
+                    DepthWriteMask: D3D11_DEPTH_WRITE_MASK_ALL,
+                    DepthFunc: D3D11_COMPARISON_LESS_EQUAL,
+                    ..Default::default()
+                },
+                Some(&mut depth),
+            )?;
+            let depth = depth.ok_or(windows::Win32::Foundation::E_FAIL)?;
+
+            let mut r = Self {
+                device,
+                ctx,
+                swap,
+                rtv: None,
+                dsv: None,
+                vb: None,
+                ib: None,
+                cb_frame,
+                cb_camera,
+                _vs: vs,
+                _ps: ps,
+                _layout: layout,
+                _matcap: matcap,
+                _normal: normal,
+                _samplers: [clamp, wrap],
+                _raster: raster,
+                _depth: depth,
+                index_count: 0,
+                width: w,
+                height: h,
+                flip_model,
+                material,
+                framing,
+            };
+            r.create_targets()?;
+            r.upload_mesh(mesh)?;
+            r.bind_pipeline();
+            r.write_camera()?;
+            Ok(r)
+        }
+    }
+
+    pub fn is_flip_model(&self) -> bool {
+        self.flip_model
+    }
+
+    fn dynamic_cb(device: &ID3D11Device, size: u32) -> windows::core::Result<ID3D11Buffer> {
+        let mut b = None;
+        unsafe {
+            device.CreateBuffer(
+                &D3D11_BUFFER_DESC {
+                    ByteWidth: size,
+                    Usage: D3D11_USAGE_DYNAMIC,
+                    BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32,
+                    CPUAccessFlags: D3D11_CPU_ACCESS_WRITE.0 as u32,
+                    ..Default::default()
+                },
+                None,
+                Some(&mut b),
+            )?;
+        }
+        b.ok_or_else(|| windows::Win32::Foundation::E_FAIL.into())
+    }
+
+    fn texture(device: &ID3D11Device, size: u32, mips: &[Vec<u8>]) -> windows::core::Result<ID3D11ShaderResourceView> {
+        let init: Vec<D3D11_SUBRESOURCE_DATA> = mips
+            .iter()
+            .enumerate()
+            .map(|(i, m)| D3D11_SUBRESOURCE_DATA {
+                pSysMem: m.as_ptr() as *const _,
+                SysMemPitch: (size >> i).max(1) * 4,
+                SysMemSlicePitch: 0,
+            })
+            .collect();
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: size,
+            Height: size,
+            MipLevels: mips.len() as u32,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Usage: D3D11_USAGE_IMMUTABLE,
+            BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+            CPUAccessFlags: 0,
+            MiscFlags: 0,
+        };
+        unsafe {
+            let mut tex = None;
+            device.CreateTexture2D(&desc, Some(init.as_ptr()), Some(&mut tex))?;
+            let tex = tex.ok_or(windows::Win32::Foundation::E_FAIL)?;
+            let mut srv = None;
+            device.CreateShaderResourceView(&tex, None, Some(&mut srv))?;
+            srv.ok_or_else(|| windows::Win32::Foundation::E_FAIL.into())
+        }
+    }
+
+    fn create_targets(&mut self) -> windows::core::Result<()> {
+        unsafe {
+            let back: ID3D11Texture2D = self.swap.GetBuffer(0)?;
+            let mut rtv = None;
+            self.device.CreateRenderTargetView(&back, None, Some(&mut rtv))?;
+            self.rtv = rtv;
+
+            let mut depth_tex = None;
+            self.device.CreateTexture2D(
+                &D3D11_TEXTURE2D_DESC {
+                    Width: self.width,
+                    Height: self.height,
+                    MipLevels: 1,
+                    ArraySize: 1,
+                    Format: DXGI_FORMAT_D24_UNORM_S8_UINT,
+                    SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                    Usage: D3D11_USAGE_DEFAULT,
+                    BindFlags: D3D11_BIND_DEPTH_STENCIL.0 as u32,
+                    CPUAccessFlags: 0,
+                    MiscFlags: 0,
+                },
+                None,
+                Some(&mut depth_tex),
+            )?;
+            let depth_tex = depth_tex.ok_or(windows::Win32::Foundation::E_FAIL)?;
+            let mut dsv = None;
+            self.device.CreateDepthStencilView(&depth_tex, None, Some(&mut dsv))?;
+            self.dsv = dsv;
+
+            let vp = D3D11_VIEWPORT {
+                TopLeftX: 0.0,
+                TopLeftY: 0.0,
+                Width: self.width as f32,
+                Height: self.height as f32,
+                MinDepth: 0.0,
+                MaxDepth: 1.0,
+            };
+            self.ctx.RSSetViewports(Some(&[vp]));
+        }
+        Ok(())
+    }
+
+    fn bind_pipeline(&self) {
+        unsafe {
+            let c = &self.ctx;
+            c.IASetInputLayout(&self._layout);
+            c.IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            c.VSSetShader(&self._vs, None);
+            c.PSSetShader(&self._ps, None);
+            let cbs = [Some(self.cb_frame.clone()), Some(self.cb_camera.clone())];
+            c.VSSetConstantBuffers(0, Some(&cbs));
+            c.PSSetConstantBuffers(0, Some(&cbs));
+            c.PSSetShaderResources(0, Some(&[Some(self._matcap.clone()), Some(self._normal.clone())]));
+            c.PSSetSamplers(0, Some(&self._samplers));
+            c.RSSetState(&self._raster);
+            c.OMSetDepthStencilState(&self._depth, 0);
+            self.bind_geometry();
+        }
+    }
+
+    fn bind_geometry(&self) {
+        unsafe {
+            let stride = core::mem::size_of::<Vertex>() as u32;
+            let offset = 0u32;
+            self.ctx.IASetVertexBuffers(0, 1, Some(&self.vb), Some(&stride), Some(&offset));
+            self.ctx.IASetIndexBuffer(self.ib.as_ref(), DXGI_FORMAT_R32_UINT, 0);
+        }
+    }
+
+    /// Replace the static vertex / index buffers (startup and "Reload Model").
+    pub fn upload_mesh(&mut self, mesh: &MeshData) -> windows::core::Result<()> {
+        unsafe {
+            let mut vb = None;
+            self.device.CreateBuffer(
+                &D3D11_BUFFER_DESC {
+                    ByteWidth: (mesh.vertices.len() * core::mem::size_of::<Vertex>()) as u32,
+                    Usage: D3D11_USAGE_IMMUTABLE,
+                    BindFlags: D3D11_BIND_VERTEX_BUFFER.0 as u32,
+                    ..Default::default()
+                },
+                Some(&D3D11_SUBRESOURCE_DATA { pSysMem: mesh.vertices.as_ptr() as *const _, ..Default::default() }),
+                Some(&mut vb),
+            )?;
+            let mut ib = None;
+            self.device.CreateBuffer(
+                &D3D11_BUFFER_DESC {
+                    ByteWidth: (mesh.indices.len() * 4) as u32,
+                    Usage: D3D11_USAGE_IMMUTABLE,
+                    BindFlags: D3D11_BIND_INDEX_BUFFER.0 as u32,
+                    ..Default::default()
+                },
+                Some(&D3D11_SUBRESOURCE_DATA { pSysMem: mesh.indices.as_ptr() as *const _, ..Default::default() }),
+                Some(&mut ib),
+            )?;
+            self.vb = vb;
+            self.ib = ib;
+            self.index_count = mesh.total_index_count();
+        }
+        self.bind_geometry();
+        Ok(())
+    }
+
+    fn write_camera(&self) -> windows::core::Result<()> {
+        let surf = self.framing.surface;
+        let prim = self.framing.primary;
+        let sw = (surf.right - surf.left).max(1) as f32;
+        let sh = (surf.bottom - surf.top).max(1) as f32;
+        let ph = (prim.bottom - prim.top).max(1) as f32;
+
+        // Object (unit sphere) fills ~45% of the primary monitor's height.
+        let dist = 7.5f32;
+        let half_h_primary = 2.25f32;
+        let half_h = half_h_primary * sh / ph;
+        let ys = dist / half_h;
+        let xs = ys * sh / sw;
+        let (zn, zf) = (dist - 3.0, dist + 3.0);
+        let q = zf / (zf - zn);
+
+        // Off-centre projection: centre the object on the primary monitor.
+        let pcx = (prim.left + prim.right) as f32 * 0.5 - surf.left as f32;
+        let pcy = (prim.top + prim.bottom) as f32 * 0.5 - surf.top as f32;
+        let ox = (pcx / sw) * 2.0 - 1.0;
+        let oy = 1.0 - (pcy / sh) * 2.0;
+
+        // Row-vector LH: view = translate(0,0,dist); proj with off-centre terms in row 2.
+        // view_proj = V * P.
+        let view_proj = [
+            xs, 0.0, 0.0, 0.0,
+            0.0, ys, 0.0, 0.0,
+            ox, oy, q, 1.0,
+            ox * dist, oy * dist, q * dist - zn * q, dist,
+        ];
+
+        let (rim, nstr, top, bottom) = self.material.palette();
+        let cam = CameraCb {
+            view_proj,
+            eye_pos: [0.0, 0.0, -dist, 0.0],
+            bg_top: [top[0], top[1], top[2], 1.0],
+            bg_bottom: [bottom[0], bottom[1], bottom[2], 1.0],
+            rim_color: [rim[0], rim[1], rim[2], nstr],
+            screen: [sw, sh, 1.0 / sw, 1.0 / sh],
+        };
+        self.write_cb(&self.cb_camera, &cam)
+    }
+
+    #[inline]
+    fn write_cb<T: Copy>(&self, buf: &ID3D11Buffer, value: &T) -> windows::core::Result<()> {
+        unsafe {
+            let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+            self.ctx.Map(buf, 0, D3D11_MAP_WRITE_DISCARD, 0, Some(&mut mapped))?;
+            core::ptr::copy_nonoverlapping(value as *const T as *const u8, mapped.pData as *mut u8, core::mem::size_of::<T>());
+            self.ctx.Unmap(buf, 0);
+        }
+        Ok(())
+    }
+
+    /// Resize after a display change.
+    pub fn resize(&mut self, framing: Framing) -> windows::core::Result<()> {
+        let w = (framing.surface.right - framing.surface.left).max(1) as u32;
+        let h = (framing.surface.bottom - framing.surface.top).max(1) as u32;
+        self.framing = framing;
+        if w != self.width || h != self.height {
+            unsafe {
+                self.ctx.OMSetRenderTargets(None, None);
+                self.rtv = None;
+                self.dsv = None;
+                self.ctx.Flush();
+                self.swap.ResizeBuffers(0, w, h, DXGI_FORMAT_UNKNOWN, DXGI_SWAP_CHAIN_FLAG(0))?;
+            }
+            self.width = w;
+            self.height = h;
+            self.create_targets()?;
+        }
+        self.write_camera()
+    }
+
+    /// Render and present one frame. Returns Err on device loss (caller rebuilds the renderer).
+    /// No heap allocation happens here.
+    #[inline]
+    pub fn render(&self, uniforms: &FrameUniforms) -> windows::core::Result<()> {
+        self.write_cb(&self.cb_frame, uniforms)?;
+        unsafe {
+            let c = &self.ctx;
+            // Flip-model unbinds the back buffer after Present: rebind every frame.
+            c.OMSetRenderTargets(Some(core::slice::from_ref(&self.rtv)), self.dsv.as_ref());
+            if let Some(dsv) = &self.dsv {
+                c.ClearDepthStencilView(dsv, D3D11_CLEAR_DEPTH.0 as u32, 1.0, 0);
+            }
+            // No colour clear: the background triangle writes every pixel (saves iGPU bandwidth).
+            c.DrawIndexed(self.index_count, 0, 0);
+            let hr = self.swap.Present(0, DXGI_PRESENT(0));
+            if hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET {
+                return Err(hr.into());
+            }
+            if flip_discard_occluded(hr) {
+                // Not an error: the compositor says nobody can see us.
+                return Ok(());
+            }
+        }
+        Ok(())
+    }
+}
+
+#[inline]
+fn flip_discard_occluded(hr: windows::core::HRESULT) -> bool {
+    // DXGI_STATUS_OCCLUDED
+    hr == windows::core::HRESULT(0x087A_0001)
+}

@@ -1,0 +1,7 @@
+Package {
+    name: "scene_core"
+    version: "0.1.0"
+    ffi: Ffi {
+        symbols: ["blood_step_scene"]
+    }
+}

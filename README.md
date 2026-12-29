@@ -1,0 +1,95 @@
+# Blood Wallpaper — Phase 1
+
+Ultra-light native 3D live wallpaper for Windows 10/11. Rust host (Win32 + Direct3D 11) and a
+pure-math scene core written in Blood, joined by a flat C ABI.
+
+## Run it
+
+```powershell
+cargo run --release                                  # procedural torus knot, ceramic
+cargo run --release -- --material chrome             # ceramic | chrome | glass | gold
+cargo run --release -- C:\models\statue.glb --material gold
+```
+
+Drop a `model.glb` beside the exe (or in `assets/`) and pick **Reload Model** from the tray.
+Requires the MSVC toolchain (`rustup default stable-x86_64-pc-windows-msvc`).
+Logs go to the debugger (use Sysinternals DebugView).
+
+## Build the Blood core (optional)
+
+Blood is pre-alpha (tested against v0.0.26). `blood check` passes on `blood/scene_core.blood`.
+
+```powershell
+# install: https://blood-lang.org  (Windows installer)
+cd blood
+blood check .
+blood build . --release --emit staticlib -o out/scene_core.lib
+cd ..
+cargo run --release --features blood_core
+```
+
+If your Blood release refuses `staticlib` on Windows (its docs list staticlib targets for Linux
+and Apple), build a DLL instead and link its import library:
+
+```powershell
+cd blood
+blood build . --release --emit cdylib -o out/scene_core.dll
+cd ..
+$env:BLOOD_LINK_KIND="dylib"; cargo run --release --features blood_core
+# keep scene_core.dll next to blood-wallpaper.exe
+```
+
+`BLOOD_LIB_DIR` overrides where `build.rs` looks for `scene_core.lib` (default `blood/out`).
+
+### The C ABI
+
+```c
+typedef struct { float time, dt, mouse_x, mouse_y; } FrameInput;           // 16 B
+typedef struct { float px, py, vx, vy; } SceneState;                          // 16 B, caller-owned
+typedef struct { float model_matrix[16]; float fresnel_power, morph_factor, _pad[2]; } FrameUniforms; // 80 B
+void blood_step_scene(const FrameInput*, SceneState*, FrameUniforms*);
+```
+
+One change from the original spec: Blood exports can't keep mutable globals, so the spring
+state lives in a caller-owned `SceneState` passed as a middle argument. Same math, same layout,
+zero allocation on both sides.
+
+## Layout
+
+```
+Cargo.toml / build.rs        feature `blood_core` links scene_core.lib, otherwise Rust fallback
+blood/package.blood          Blood package manifest (FFI symbol allow-list)
+blood/scene_core.blood       Blood scene core (spring-damper, orbit, model matrix)
+shaders/wallpaper.hlsl       the only shader: VS + PS, compiled at startup (vs_4_0 / ps_4_0)
+src/main.rs                  windows, message loop, pacing, pause logic
+src/scene.rs                 FFI types + identical Rust fallback
+src/renderer.rs              D3D11 device, swap chain, one draw call
+src/desktop.rs               0x052C WorkerW hook (Win10 + Win11 24H2 layouts)
+src/occlusion.rs             per-monitor coverage + fullscreen-app detection
+src/mesh.rs                  .glb loader + procedural torus knot (14.4k tris)
+src/textures.rs              procedural studio MatCaps + tileable normal map with mips
+src/tray.rs                  Reload Model / Exit
+```
+
+## How it stays near 1% CPU
+
+- **One draw call per frame**, background included: a full-screen triangle sits at the end of
+  the index buffer, routed to the far plane by the vertex shader, early-Z rejected under the mesh.
+  No colour clear (the background writes every pixel), no post-processing.
+- **Baked lighting:** MatCap studio probe + tangent-free normal map + one-line Fresnel rim.
+- **0% when hidden:** maximized/fullscreen coverage on every monitor, fullscreen D3D apps,
+  presentation mode, locked session, or display off → the thread blocks in `WaitMessage`.
+  Re-checks are event-driven (WinEvent foreground/minimize/move, out-of-context, no mouse
+  hook) plus a 1.5 s safety timer, debounced to 120 ms.
+- **Adaptive FPS:** `GetCursorPos` only on rendered frames. 60 FPS while the cursor moves over
+  the desktop, then glides down to 30 FPS. Pacing uses a high-resolution waitable timer.
+- **Footprint:** frame latency 1, flip-discard swap chain, immutable buffers, textures generated
+  once and freed on the CPU side, working set trimmed after load, EcoQoS + below-normal priority.
+- **Resilience:** Explorer restarts (re-hook + tray re-add), display changes, device loss, and
+  the static wallpaper is repainted on exit.
+
+## Honest numbers
+
+The 20 MB target is realistic for private memory; the GPU driver DLLs alone can push the
+reported working set past it on some Intel/AMD drivers. Check in Task Manager → Details →
+"Memory (private working set)".
