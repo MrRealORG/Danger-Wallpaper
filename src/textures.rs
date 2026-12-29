@@ -29,6 +29,15 @@ impl Material {
 
     pub const ALL: [Material; 4] = [Self::Ceramic, Self::Chrome, Self::Glass, Self::Gold];
 
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::Ceramic => "Ceramic",
+            Self::Chrome => "Chrome",
+            Self::Glass => "Glass",
+            Self::Gold => "Gold",
+        }
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Self::Ceramic => "ceramic",

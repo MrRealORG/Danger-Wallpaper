@@ -59,7 +59,24 @@ fn embed_resources() {
         .set("ProductName", "Blood Wallpaper")
         .set("FileDescription", "Blood Wallpaper - ultra-light 3D live wallpaper")
         .set("CompanyName", "Blood Wallpaper")
-        .set("LegalCopyright", "MIT");
+        .set("LegalCopyright", "MIT")
+        // Modern control visuals for the Settings window + per-monitor DPI awareness.
+        .set_manifest(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <dependency>
+    <dependentAssembly>
+      <assemblyIdentity type="win32" name="Microsoft.Windows.Common-Controls" version="6.0.0.0"
+        processorArchitecture="*" publicKeyToken="6595b64144ccf1df" language="*"/>
+    </dependentAssembly>
+  </dependency>
+  <application xmlns="urn:schemas-microsoft-com:asm.v3">
+    <windowsSettings>
+      <dpiAwareness xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">PerMonitorV2</dpiAwareness>
+    </windowsSettings>
+  </application>
+</assembly>"#,
+        );
     if let Err(e) = res.compile() {
         println!("cargo:warning=icon/version resource skipped ({e}); the exe still builds");
     }

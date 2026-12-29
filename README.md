@@ -1,4 +1,4 @@
-# Blood Wallpaper — Phase 4
+# Blood Wallpaper — Phase 6
 
 Ultra-light native 3D live wallpaper for Windows 10/11. Rust host (Win32 + Direct3D 11) and a
 pure-math scene core written in Blood, joined by a flat C ABI.
@@ -12,6 +12,45 @@ cargo run --release -- C:\models\statue.glb --material gold
 ```
 
 Drop a `model.glb` beside the exe (or in `assets/`) and pick **Reload** from the tray.
+
+## Phase 6: real planets and the real Moon
+
+- **Planets & Moon close-up** (`scene = space`, tray > Scene, or Settings): the Moon, Earth, Mars,
+  Jupiter, Saturn, Venus and Neptune, rendered from real texture maps built into the exe.
+  - **Moon:** NASA LRO colour mosaic + LOLA laser-altimeter elevation, so craters cast real relief
+    along the terminator. It shows **tonight's actual phase** (or pin Full / Gibbous / Half /
+    Crescent) and rocks gently with libration, near side toward you, like the real one.
+  - **Earth:** day map, drifting clouds, city lights on the night side, sun glint on the oceans,
+    blue atmosphere rim.
+  - **Saturn:** rings with the Cassini division, the rings' shadow on the globe and the globe's
+    shadow on the rings. The whole system is sized to fit.
+  - Mars (relief), Jupiter, Venus and Neptune with their own atmosphere glows. Each spins on its
+    real axial tilt. Drag to spin it yourself; it coasts and settles.
+  - `body_size`: 0.85 fills the screen, up to 2.4 for a surface fly-by that overflows it.
+- **The moon in the mountains and ocean scenes is now the real NASA Moon too**, at tonight's phase.
+- **Textured .glb models:** the object scene now uses a model's base-colour texture, so free models
+  from NASA 3D Resources (public domain), Poly Haven (CC0) or Sketchfab (downloadable, check each
+  licence) look like their pictures. Export or download as a single `.glb`, then set `model =`.
+- Maps are decoded only for the body on screen, once; CPU copies are freed after upload.
+- Credits: assets/space/CREDITS.txt (NASA SVS CGI Moon Kit; Solar System Scope, CC BY 4.0).
+
+## Phase 5: drag, 3D clock, sky FX, Settings window
+
+- **Click and drag the moon.** It follows your cursor across the sky, relights the mountains and
+  the sea as it moves, and sinks behind the ridges (or into the sea) if you pull it low. Where you
+  leave it is saved per scene.
+- **3D clock in the scene.** Seven-segment digits placed in the world, so peaks hide it when you
+  drag it behind them. Glowing, anti-aliased (alpha-to-coverage with MSAA), colon breathes with
+  the seconds. 12/24-hour and seconds options.
+- **Spin the floating object** by dragging it; it coasts and settles with inertia.
+- **Sky FX:** shooting stars, drifting clouds lit by the moon, optional aurora.
+- **Settings window** (tray > Settings..., or double-click the tray icon): scene, sky, material,
+  size, anti-aliasing, frame rates, clock and FX toggles, Start with Windows, Reset positions,
+  Edit .ini file. Every change applies instantly; nothing to save.
+- Changing a toggle no longer rebuilds geometry, so options apply in one frame.
+
+Mouse buttons are read with `GetAsyncKeyState` only on frames being rendered anyway (no hooks),
+and a drag only starts when you press on the bare desktop over the moon, clock or object.
 
 ## Phase 4: Ocean, real-time sky, app icon
 
@@ -47,13 +86,19 @@ Still one draw call: terrain (~100k triangles), moon and sky share one buffer an
 
 ## Phase 2: tray and settings
 
-Tray menu: **Reload Model & Settings · Scene ▸ (Mountains / Ocean / Object) · Material ▸ · Pause · Start with Windows · Open Settings · Exit**
+Tray menu: **Reload Model & Settings · Scene ▸ (Mountains / Ocean / Object) · Material ▸ · Pause · Start with Windows · Settings... · Exit** (double-click the tray icon for Settings)
 
 `blood-wallpaper.ini` is created beside the exe on first run. Edit it, then choose Reload:
 
 | Key | Default | What it does |
 |---|---|---|
-| `scene` | `landscape` | `landscape` (mountains), `ocean` (sea) or `object` |
+| `scene` | `landscape` | `landscape` (mountains), `ocean` (sea), `space` (planets & moon) or `object` |
+| `body` | `moon` | space scene: moon, earth, mars, jupiter, saturn, venus, neptune |
+| `body_size` | `0.85` | space scene size (fraction of screen height; above 1 overflows) |
+| `moon_phase` | `real` | real (tonight), full, gibbous, half, crescent |
+| `clock`, `clock_seconds`, `clock_24h` | on, off, on | 3D clock in the vistas |
+| `shooting_stars`, `clouds`, `aurora` | on, on, off | sky effects |
+| `moon_mountains`, `clock_ocean`, ... | empty | where you dragged them (azimuth, elevation) |
 | `sky` | `auto` | `auto` (follows your clock), `night`, `dawn`, `day`, `dusk` |
 | `model` | empty | `.glb` path (empty = `model.glb` beside the exe, else torus knot) |
 | `material` | `ceramic` | `ceramic`, `chrome`, `glass`, `gold` (also set from the tray) |
@@ -126,6 +171,10 @@ src/desktop.rs               0x052C WorkerW hook (Win10 + Win11 24H2 layouts)
 src/occlusion.rs             per-monitor coverage + fullscreen-app detection
 src/mesh.rs                  .glb loader, torus knot, procedural mountains, ocean, moon
 src/sky.rs                   time-of-day palettes (night / dawn / day / dusk)
+src/vista.rs                 click-and-drag (moon, clock, object spin), positions
+src/settings_ui.rs           native Settings window
+src/space.rs                 planets & moon: embedded maps, axial tilts, real lunar phase
+assets/space/                NASA / Solar System Scope maps (+ CREDITS.txt)
 assets/icon.ico              app icon embedded at build time
 src/textures.rs              procedural studio MatCaps + tileable normal map with mips
 src/tray.rs                  tray menu

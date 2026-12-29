@@ -1,6 +1,6 @@
 [package]
 name = "blood-wallpaper"
-version = "0.4.0"
+version = "0.6.0"
 edition = "2021"
 description = "Ultra-light native Windows 10/11 3D live wallpaper (Rust host + Blood math core)"
 build = "build.rs"

@@ -1,5 +1,6 @@
 //! Notification-area icon and its menu:
-//! Reload · Scene ▸ · Material ▸ · Pause · Start with Windows · Open Settings · Exit
+//! Reload · Scene ▸ · Material ▸ · Pause · Start with Windows · Settings... · Exit
+//! Double-click the icon to open Settings.
 //! The icon itself is a tiny sphere rendered from the current material's MatCap.
 
 use crate::textures::Material;
@@ -174,7 +175,7 @@ pub fn show_menu(hwnd: HWND, st: &MenuState) -> usize {
             return 0;
         };
         let radio = MENU_ITEM_FLAGS(MFT_RADIOCHECK.0);
-        let scene_names = [w!("Moonlit Mountains"), w!("Moonlit Ocean"), w!("Floating Object / Model")];
+        let scene_names = [w!("Moonlit Mountains"), w!("Moonlit Ocean"), w!("Planets && Moon"), w!("Floating Object / Model")];
         for (i, m) in crate::scene::Mode::ALL.iter().enumerate() {
             let _ = AppendMenuW(scenes, check(*m == st.scene) | radio, CMD_SCENE + i, scene_names[i]);
         }
@@ -185,7 +186,7 @@ pub fn show_menu(hwnd: HWND, st: &MenuState) -> usize {
         let _ = AppendMenuW(menu, check(st.paused), CMD_PAUSE, w!("Pause"));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         let _ = AppendMenuW(menu, check(st.autostart), CMD_AUTOSTART, w!("Start with Windows"));
-        let _ = AppendMenuW(menu, MF_STRING, CMD_SETTINGS, w!("Open Settings"));
+        let _ = AppendMenuW(menu, MF_STRING, CMD_SETTINGS, w!("Settings..."));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         let _ = AppendMenuW(menu, MF_STRING, CMD_EXIT, w!("Exit"));
 

@@ -29,8 +29,44 @@ struct CameraCb {
     moon: [f32; 4],
     sun_dir: [f32; 4],
     sky_state: [f32; 4],
+    moon_base: [f32; 4],
+    clock: [f32; 4],
+    clock_time: [f32; 4],
+    fx: [f32; 4],
+    body: [f32; 4],
+    atmo: [f32; 4],
 }
-const _: () = assert!(core::mem::size_of::<CameraCb>() == 208);
+const _: () = assert!(core::mem::size_of::<CameraCb>() == 304);
+
+/// Live, user-driven parts of a vista scene (moon and clock positions, clock digits, sky FX).
+/// Written to the camera buffer only when something changes.
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct Vista {
+    pub moon: [f32; 3],
+    /// xyz centre, w = digit height (world units).
+    pub clock: [f32; 4],
+    /// hours, minutes, seconds, 1 = show seconds.
+    pub clock_time: [f32; 4],
+    /// shooting stars, clouds, aurora, clock visible (1/0).
+    pub fx: [f32; 4],
+}
+
+/// Vista projection (camera at the origin looking +Z): x/y scales and the horizon offset.
+/// Vertical FOV ~40 deg; the width follows the aspect, so 4:3 through 32:9 fill edge to edge.
+/// Portrait / near-square screens get a wider vertical FOV so the moon and peaks stay in frame.
+pub fn vista_proj(aspect: f32) -> (f32, f32, f32) {
+    let ys = 2.75f32 * (aspect / 1.25).clamp(0.62, 1.0);
+    (ys / aspect, ys, -0.32)
+}
+
+/// What picking needs to turn the cursor into a direction in the scene.
+#[derive(Clone, Copy, Debug)]
+pub struct Projection {
+    pub xs: f32,
+    pub ys: f32,
+    pub oy: f32,
+    pub surface: RECT,
+}
 
 /// Where the primary monitor sits inside the virtual screen (pixels), so the object is framed on it.
 #[derive(Clone, Copy, Debug)]
@@ -52,6 +88,13 @@ pub struct Look {
     pub bg_bottom: Option<[f32; 3]>,
     pub object_size: f32,
     pub sky: crate::sky::SkyState,
+    /// Planets & Moon scene: which body, and its size on the primary monitor.
+    pub body: crate::space::Body,
+    pub body_size: f32,
+    /// Direction toward the sun for the moon (phase) and planets.
+    pub sun_dir: [f32; 3],
+    /// Base-colour texture of the user's .glb (object scene).
+    pub model_texture: Option<std::sync::Arc<crate::mesh::GlbTexture>>,
 }
 
 impl Look {
@@ -67,6 +110,14 @@ impl Look {
             bg_bottom: s.bg_bottom,
             object_size: s.object_size,
             sky: crate::sky::state(s.sky),
+            body: s.body,
+            body_size: s.body_size,
+            sun_dir: match (s.scene, s.moon_phase) {
+                (crate::scene::Mode::Space, _) if s.body != crate::space::Body::Moon => crate::space::PLANET_SUN,
+                (_, Some(angle)) => crate::space::sun_dir_for_phase(angle),
+                (_, None) => crate::space::sun_dir_for_phase(crate::space::moon_phase_angle()),
+            },
+            model_texture: None,
         }
     }
 }
@@ -89,9 +140,14 @@ pub struct Renderer {
     _layout: ID3D11InputLayout,
     matcap: ID3D11ShaderResourceView,
     normal: ID3D11ShaderResourceView,
+    /// t2: surface colour (+A extra channel), t3: second map (night lights / rings).
+    albedo: ID3D11ShaderResourceView,
+    aux: ID3D11ShaderResourceView,
+    albedo_key: String,
     _samplers: [Option<ID3D11SamplerState>; 2],
     _raster: ID3D11RasterizerState,
     _depth: ID3D11DepthStencilState,
+    _blend: ID3D11BlendState,
     index_count: u32,
     width: u32,
     height: u32,
@@ -99,6 +155,7 @@ pub struct Renderer {
     msaa: u32,
     look: Look,
     framing: Framing,
+    vista: Vista,
 }
 
 fn compile(entry: PCSTR, target: PCSTR) -> windows::core::Result<ID3DBlob> {
@@ -256,6 +313,7 @@ impl Renderer {
 
             // ---- textures (CPU copies dropped right after upload)
             let (matcap, normal) = make_textures(&device, &ctx, look)?;
+            let (albedo, aux) = make_albedo(&device, &ctx, look)?;
 
             // ---- fixed-function state
             let mut clamp = None;
@@ -310,6 +368,13 @@ impl Renderer {
             )?;
             let depth = depth.ok_or(windows::Win32::Foundation::E_FAIL)?;
 
+            // Alpha-to-coverage: the clock's anti-aliased edges and glow, with no blending pass.
+            let mut bd = D3D11_BLEND_DESC { AlphaToCoverageEnable: true.into(), ..Default::default() };
+            bd.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL.0 as u8;
+            let mut blend = None;
+            device.CreateBlendState(&bd, Some(&mut blend))?;
+            let blend = blend.ok_or(windows::Win32::Foundation::E_FAIL)?;
+
             let mut r = Self {
                 device,
                 ctx,
@@ -327,9 +392,13 @@ impl Renderer {
                 _layout: layout,
                 matcap,
                 normal,
+                albedo,
+                aux,
+                albedo_key: albedo_key(look),
                 _samplers: [clamp, wrap],
                 _raster: raster,
                 _depth: depth,
+                _blend: blend,
                 index_count: 0,
                 width: w,
                 height: h,
@@ -337,6 +406,7 @@ impl Renderer {
                 msaa,
                 look: look.clone(),
                 framing,
+                vista: Vista::default(),
             };
             r.create_targets()?;
             r.upload_mesh(mesh)?;
@@ -354,6 +424,24 @@ impl Renderer {
         self.msaa
     }
 
+    /// Moon / clock positions, clock digits, sky FX. One small buffer write, only on change.
+    pub fn set_vista(&mut self, v: &Vista) -> windows::core::Result<()> {
+        if self.vista == *v {
+            return Ok(());
+        }
+        self.vista = *v;
+        self.write_camera()
+    }
+
+    /// Projection for picking (vista scenes only).
+    pub fn projection(&self) -> Projection {
+        let surf = self.framing.surface;
+        let sw = (surf.right - surf.left).max(1) as f32;
+        let sh = (surf.bottom - surf.top).max(1) as f32;
+        let (xs, ys, oy) = vista_proj(sw / sh);
+        Projection { xs, ys, oy, surface: surf }
+    }
+
     /// New time-of-day palette (once a minute at most): only the camera constants change.
     pub fn set_sky(&mut self, sky: crate::sky::SkyState) -> windows::core::Result<()> {
         if self.look.sky == sky {
@@ -368,10 +456,16 @@ impl Renderer {
         let (matcap, normal) = make_textures(&self.device, &self.ctx, look)?;
         self.matcap = matcap;
         self.normal = normal;
-        self.look = look.clone();
-        unsafe {
-            self.ctx.PSSetShaderResources(0, Some(&[Some(self.matcap.clone()), Some(self.normal.clone())]));
+        // Planet maps are big: decode only when the body / source actually changes.
+        let key = albedo_key(look);
+        if key != self.albedo_key {
+            let (albedo, aux) = make_albedo(&self.device, &self.ctx, look)?;
+            self.albedo = albedo;
+            self.aux = aux;
+            self.albedo_key = key;
         }
+        self.look = look.clone();
+        self.bind_textures();
         self.write_camera()
     }
 
@@ -561,11 +655,21 @@ impl Renderer {
             let cbs = [Some(self.cb_frame.clone()), Some(self.cb_camera.clone())];
             c.VSSetConstantBuffers(0, Some(&cbs));
             c.PSSetConstantBuffers(0, Some(&cbs));
-            c.PSSetShaderResources(0, Some(&[Some(self.matcap.clone()), Some(self.normal.clone())]));
             c.PSSetSamplers(0, Some(&self._samplers));
             c.RSSetState(&self._raster);
             c.OMSetDepthStencilState(&self._depth, 0);
+            c.OMSetBlendState(&self._blend, None, 0xffff_ffff);
             self.bind_geometry();
+        }
+        self.bind_textures();
+    }
+
+    fn bind_textures(&self) {
+        unsafe {
+            self.ctx.PSSetShaderResources(
+                0,
+                Some(&[Some(self.matcap.clone()), Some(self.normal.clone()), Some(self.albedo.clone()), Some(self.aux.clone())]),
+            );
         }
     }
 
@@ -620,14 +724,19 @@ impl Renderer {
         let aspect = sw / sh;
 
         let cam = match self.look.scene {
-            crate::scene::Mode::Object => {
-                // Object (unit sphere, diameter 2) fills `object_size` of the primary monitor's height.
+            crate::scene::Mode::Object | crate::scene::Mode::Space => {
+                let space = self.look.scene == crate::scene::Mode::Space;
+                // Object (unit sphere, diameter 2) fills `object_size` of the primary monitor's height;
+                // a planet fills `body_size` (above 1 it overflows the screen for a true close-up).
                 let dist = 7.5f32;
-                let half_h_primary = 1.0 / self.look.object_size.clamp(0.2, 0.9);
+                let size = if space { self.look.body_size.clamp(0.25, 2.5) } else { self.look.object_size.clamp(0.2, 0.9) };
+                // Saturn's rings count toward the size, so the whole system fits.
+                let extent = if space { self.look.body.info().ring.map(|r| r.1 * 1.02).unwrap_or(1.0) } else { 1.0 };
+                let half_h_primary = extent / size;
                 let half_h = half_h_primary * sh / ph;
                 let ys = dist / half_h;
                 let xs = ys / aspect;
-                let (zn, zf) = (dist - 3.0, dist + 3.0);
+                let (zn, zf) = (dist - 3.0 * extent, dist + 3.0 * extent);
                 let q = zf / (zf - zn);
 
                 // Off-centre projection: centre the object on the primary monitor.
@@ -644,6 +753,16 @@ impl Renderer {
                     ox * dist, oy * dist, q * dist - zn * q, dist,
                 ];
                 let (rim, nstr, top, bottom) = self.look.material.palette();
+                let info = self.look.body.info();
+                let ring = info.ring.unwrap_or((0.0, 0.0));
+                let (rim, top, bottom) = if space {
+                    // Deep space: near-black sky, the halo takes the atmosphere's colour.
+                    let glow = [info.atmo[0] * info.atmo_strength, info.atmo[1] * info.atmo_strength, info.atmo[2] * info.atmo_strength];
+                    (if info.atmo_strength > 0.0 { glow } else { [0.55, 0.55, 0.6] }, [0.0, 0.0, 0.004], [0.006, 0.008, 0.016])
+                } else {
+                    (rim, top, bottom)
+                };
+                let sd = self.look.sun_dir;
                 CameraCb {
                     view_proj,
                     eye_pos: [0.0, 0.0, -dist, 0.0],
@@ -651,25 +770,28 @@ impl Renderer {
                     bg_bottom: rgba(self.look.bg_bottom.unwrap_or(bottom)),
                     rim_color: with_a(self.look.rim_color.unwrap_or(rim), self.look.normal_strength.unwrap_or(nstr)),
                     screen: [sw, sh, 1.0 / sw, 1.0 / sh],
-                    scene: [0.0, 1.0e9, 0.0, 0.0],
-                    moon: [0.0; 4],
-                    sun_dir: [0.0, 0.0, 1.0, 0.0],
-                    sky_state: [0.0; 4],
+                    scene: [if space { 3.0 } else { 0.0 }, 1.0e9, 0.0, 0.0],
+                    moon: [0.0, 0.0, 0.0, 1.0],
+                    sun_dir: [sd[0], sd[1], sd[2], 0.0],
+                    sky_state: [if space { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0],
+                    moon_base: [0.0; 4],
+                    clock: [0.0; 4],
+                    clock_time: [0.0; 4],
+                    fx: [self.vista.fx[0], 0.0, 0.0, 0.0],
+                    body: if space {
+                        [self.look.body.id(), info.bump, ring.0, ring.1]
+                    } else {
+                        [if self.look.model_texture.is_some() { 1.0 } else { -1.0 }, 0.0, 0.0, 0.0]
+                    },
+                    atmo: [info.atmo[0], info.atmo[1], info.atmo[2], if space { info.atmo_strength } else { 0.0 }],
                 }
             }
             crate::scene::Mode::Landscape | crate::scene::Mode::Ocean => {
                 let ocean = self.look.scene == crate::scene::Mode::Ocean;
                 let sky = self.look.sky;
-                // Camera at the origin looking +Z. Vertical FOV ~40 deg; the width follows the aspect,
-                // so 4:3, 16:9, 21:9 and 32:9 all fill edge to edge. Portrait / near-square screens
-                // get a wider vertical FOV so the moon and peaks stay in frame.
-                let base_ys = 2.75f32;
-                let ys = base_ys * (aspect / 1.25).clamp(0.62, 1.0);
-                let xs = ys / aspect;
+                let (xs, ys, oy) = vista_proj(aspect);
                 let (zn, zf) = (0.5f32, 420.0f32);
                 let q = zf / (zf - zn);
-                // Horizon sits ~35% up the screen.
-                let oy = -0.32f32;
                 let view_proj = [
                     xs, 0.0, 0.0, 0.0,
                     0.0, ys, 0.0, 0.0,
@@ -690,10 +812,16 @@ impl Renderer {
                     rim_color: with_a(self.look.rim_color.unwrap_or(sky.light), nstr),
                     screen: [sw, sh, 1.0 / sw, 1.0 / sh],
                     scene: [mode, crate::mesh::MOON_UV_TAG * 0.5, far, eye_h],
-                    moon: [mp[0], mp[1], mp[2], mr],
-                    // Waxing gibbous: lit from the upper right, slightly from behind the viewer.
-                    sun_dir: [0.75, 0.35, -0.55, 0.0],
+                    moon: [self.vista.moon[0], self.vista.moon[1], self.vista.moon[2], mr],
+                    // Today's real lunar phase (or the one pinned in Settings).
+                    sun_dir: [self.look.sun_dir[0], self.look.sun_dir[1], self.look.sun_dir[2], 0.0],
                     sky_state: [sky.stars, sky.sun, 0.0, 0.0],
+                    moon_base: [mp[0], mp[1], mp[2], 0.0],
+                    clock: self.vista.clock,
+                    clock_time: self.vista.clock_time,
+                    fx: self.vista.fx,
+                    body: [0.0, 1.0, 0.0, 0.0],
+                    atmo: [0.0; 4],
                 }
             }
         };
@@ -775,6 +903,54 @@ fn pick_msaa(device: &ID3D11Device, request: u32) -> u32 {
         }
     }
     1
+}
+
+fn albedo_key(look: &Look) -> String {
+    match look.scene {
+        crate::scene::Mode::Space => format!("body:{}", look.body.name()),
+        crate::scene::Mode::Landscape | crate::scene::Mode::Ocean => "moon:1024".into(),
+        crate::scene::Mode::Object => match &look.model_texture {
+            Some(t) => format!("glb:{:p}", std::sync::Arc::as_ptr(t)),
+            None => "none".into(),
+        },
+    }
+}
+
+/// Surface colour + second map for the current scene. 1x1 placeholders when unused.
+fn make_albedo(
+    device: &ID3D11Device,
+    ctx: &ID3D11DeviceContext,
+    look: &Look,
+) -> windows::core::Result<(ID3D11ShaderResourceView, ID3D11ShaderResourceView)> {
+    let white = || Renderer::texture_rect(device, 1, 1, &[vec![255u8, 255, 255, 255]]);
+    let black = || Renderer::texture_rect(device, 1, 1, &[vec![0u8, 0, 0, 0]]);
+    let upload = |img: &crate::imaging::Image| Renderer::texture_with_gpu_mips(device, ctx, img.width, img.height, &img.rgba);
+    let body = match look.scene {
+        crate::scene::Mode::Space => Some((look.body, 2048)),
+        crate::scene::Mode::Landscape | crate::scene::Mode::Ocean => Some((crate::space::Body::Moon, 1024)),
+        crate::scene::Mode::Object => None,
+    };
+    if let Some((b, edge)) = body {
+        match crate::space::textures(b, edge) {
+            Ok((c, aux)) => {
+                let a = upload(&c)?;
+                let x = match aux {
+                    Some(img) => upload(&img)?,
+                    None => black()?,
+                };
+                return Ok((a, x));
+            }
+            Err(e) => crate::log(&format!("{} maps failed: {e}", b.name())),
+        }
+        return Ok((white()?, black()?));
+    }
+    if let Some(t) = &look.model_texture {
+        match crate::imaging::load_bytes(&t.bytes, 2048) {
+            Ok(img) => return Ok((upload(&img)?, black()?)),
+            Err(e) => crate::log(&format!("model texture failed: {e}")),
+        }
+    }
+    Ok((white()?, black()?))
 }
 
 /// MatCap + normal map: the user's images when set and loadable, otherwise the procedural ones.

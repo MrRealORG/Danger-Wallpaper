@@ -4,39 +4,52 @@
 // whose vertices carry a zero normal. The vertex shader routes that triangle straight to the
 // far plane, so the sky costs no extra draw call and is early-Z rejected under the geometry.
 //
-// Three scenes share the pipeline (Camera.scene.x):
+// Four scenes share the pipeline (Camera.scene.x):
 //   0 = floating object: MatCap studio probe + tangent-free normal map + Fresnel rim
-//   1 = landscape:       ridged mountains with snow, atmospheric fog, cratered moon (or sun),
-//                        starry sky with a halo. One wrap-lambert term, no shadow maps.
-//   2 = ocean:           Gerstner swells in the vertex shader, Fresnel sky reflection and a
-//                        glittering moon path. Same sky as the landscape.
-// The sky palette follows the local clock (Camera.sky): stars fade by day, the moon becomes the sun.
+//                        (x the .glb's own base-colour texture when it has one)
+//   1 = landscape:       ridged mountains with snow, atmospheric fog, real NASA moon (or sun)
+//   2 = ocean:           Gerstner swells in the vertex shader, Fresnel sky reflection, moon glitter
+//   3 = space:           planet / moon close-up from real maps: LOLA crater relief, Earth clouds,
+//                        night lights and ocean glint, Saturn's rings with shadows both ways
+// Vista scenes (1, 2) also carry:
+//   * a draggable moon (vertices offset in the VS; it relights terrain and water as it moves)
+//   * a 3D seven-segment clock: one quad placed in the world, so mountains can hide it
+//   * sky FX: stars, shooting stars, drifting clouds, aurora; palette follows the local clock
+// The clock edges use alpha-to-coverage (anti-aliased with MSAA, no blending pass).
 
 cbuffer FrameUniforms : register(b0)          // 80 bytes, written by the scene core each frame
 {
     row_major float4x4 model;
-    float  fresnel_power;   // object: rim exponent; landscape: moon glow boost
+    float  fresnel_power;   // object: rim exponent; vista: halo boost
     float  morph_factor;    // 0..1 looping phase
     float  fade;            // host-driven fade-in (0..1)
-    float  _pad0;
+    float  wall_time;       // host seconds (wraps hourly), for sky FX
 };
 
-cbuffer Camera : register(b1)                 // 208 bytes, written on start / resize / settings / each minute
+cbuffer Camera : register(b1)                 // 304 bytes, written on change only
 {
     row_major float4x4 view_proj;
     float4 eye_pos;        // xyz camera position (world)
     float4 bg_top;         // rgb sky / background top
-    float4 bg_bottom;      // rgb horizon / background bottom (landscape fog colour)
-    float4 rim_color;      // rgb rim / moonlight, a = normal map strength
+    float4 bg_bottom;      // rgb horizon / background bottom (fog colour)
+    float4 rim_color;      // rgb rim / main light, a = normal map strength
     float4 screen;         // w, h, 1/w, 1/h
-    float4 scene;          // x = mode, y = moon uv tag, z = terrain far distance, w = eye height
-    float4 moon;           // xyz moon centre (world), w radius
+    float4 scene;          // x = mode, y = moon uv tag / 2, z = far distance, w = eye height
+    float4 moon;           // xyz moon centre now (world), w radius
     float4 sun_dir;        // xyz direction the sun lights the moon from (phase)
     float4 sky_state;      // x = star visibility, y = sun factor (0 moon .. 1 sun)
+    float4 moon_base;      // xyz moon centre baked into the mesh
+    float4 clock;          // xyz clock centre (world), w = digit height (world units)
+    float4 clock_time;     // x = hours, y = minutes, z = seconds, w = 1 when seconds are shown
+    float4 fx;             // x = shooting stars, y = clouds, z = aurora, w = clock visible
+    float4 body;           // space: x = body id, y = relief, z/w = ring radii; object: x > 0 = textured
+    float4 atmo;           // rgb atmosphere colour, a = strength
 };
 
 Texture2D    matcap_tex : register(t0);
 Texture2D    normal_tex : register(t1);
+Texture2D    albedo_tex : register(t2);   // surface colour, A = relief / clouds
+Texture2D    aux_tex    : register(t3);   // Earth night lights / Saturn ring strip
 SamplerState lin_clamp  : register(s0);
 SamplerState lin_wrap   : register(s1);
 
@@ -53,28 +66,34 @@ struct VSOut
     float3 wpos    : TEXCOORD0;
     float3 wnrm    : TEXCOORD1;
     float2 uv      : TEXCOORD2;
-    float  is_bg   : TEXCOORD3;
+    float  kind    : TEXCOORD3;   // 0 surface, 1 background, 2 moon / planet, 3 clock, 4 ring
     float3 moon_sc : TEXCOORD4;   // background only: moon centre in 0..1 screen space, z = radius
 };
 
 static const float TAU = 6.28318530718;
+static const float CLOCK_TAG = 300.0;
+static const float RING_TAG = 500.0;
+static const float CELL_W = 0.62;             // seven-segment cell width (in digit heights)
 static const float2 WAVE_DIR[4]   = { float2(1.0, 0.35), float2(-0.55, 1.0), float2(0.35, 1.0), float2(0.9, -0.45) };
 static const float  WAVE_LEN[4]   = { 21.0, 10.0, 5.5, 3.1 };
 static const float  WAVE_AMP[4]   = { 0.34, 0.17, 0.075, 0.035 };
 static const float  WAVE_SPEED[4] = { 1.0, 2.0, 3.0, 4.0 };
 
+float clock_cells() { return clock_time.w > 0.5 ? 8.0 : 5.0; }
+
 VSOut vs_main(VSIn v)
 {
     VSOut o;
     o.moon_sc = float3(0.0, 0.0, 0.0);
+    o.kind = 0.0;
     if (dot(v.normal, v.normal) < 0.25)
     {
         // Background triangle: already in clip space, pinned to the far plane.
-        o.pos   = float4(v.pos.xy, 1.0, 1.0);
-        o.wpos  = float3(0.0, 0.0, 0.0);
-        o.wnrm  = float3(0.0, 0.0, -1.0);
-        o.uv    = v.pos.xy * float2(0.5, -0.5) + 0.5;
-        o.is_bg = 1.0;
+        o.pos  = float4(v.pos.xy, 1.0, 1.0);
+        o.wpos = float3(0.0, 0.0, 0.0);
+        o.wnrm = float3(0.0, 0.0, -1.0);
+        o.uv   = v.pos.xy * float2(0.5, -0.5) + 0.5;
+        o.kind = 1.0;
         if (scene.x > 0.5)
         {
             float4 c = mul(mul(float4(moon.xyz, 1.0), model), view_proj);
@@ -87,13 +106,39 @@ VSOut vs_main(VSIn v)
 
     float3 p = v.pos;
     float3 nrm = v.normal;
-    if (scene.x < 0.5)
+    bool vista = scene.x > 0.5;
+    bool is_clock = vista && v.uv.x > CLOCK_TAG - 1.0;
+    bool is_moon = vista && !is_clock && v.uv.x > scene.y;
+
+    if (scene.x > 2.5)
+    {
+        o.kind = v.uv.x > RING_TAG - 1.0 ? 4.0 : 2.0;              // planet sphere or its rings
+    }
+    else if (scene.x < 0.5)
     {
         // Object: subtle liquid ripple. sin(k + morph*TAU) stays continuous when morph wraps.
         float ripple = sin(dot(v.pos, float3(3.1, 4.7, 2.3)) + morph_factor * TAU);
         p += v.normal * (ripple * 0.006);
     }
-    else if (scene.x > 1.5 && v.uv.x < scene.y)
+    else if (is_clock)
+    {
+        // Billboard facing the camera (which sits at the origin), placed in the world.
+        float3 f = normalize(clock.xyz);
+        float3 right = normalize(cross(float3(0.0, 1.0, 0.0), f));
+        float3 up = cross(f, right);
+        float2 q = float2(v.uv.x - CLOCK_TAG, v.uv.y);              // 0..1
+        float h = clock.w * (fx.w > 0.5 ? 1.0 : 0.0);               // hidden = zero-area quad
+        float w = h * clock_cells() * CELL_W;
+        p = clock.xyz + right * ((q.x - 0.5) * w) + up * ((0.5 - q.y) * h);
+        nrm = -f;
+        o.kind = 3.0;
+    }
+    else if (is_moon)
+    {
+        p += moon.xyz - moon_base.xyz;                               // the user can drag the moon
+        o.kind = 2.0;
+    }
+    else if (scene.x > 1.5)
     {
         // Ocean: four Gerstner waves. Each phase speed is an integer multiple of the looping
         // morph phase, so the sea repeats seamlessly every cycle.
@@ -117,11 +162,10 @@ VSOut vs_main(VSIn v)
     }
 
     float4 world = mul(float4(p, 1.0), model);
-    o.pos   = mul(world, view_proj);
-    o.wpos  = world.xyz;
-    o.wnrm  = mul(nrm, (float3x3)model);
-    o.uv    = v.uv;
-    o.is_bg = 0.0;
+    o.pos  = mul(world, view_proj);
+    o.wpos = world.xyz;
+    o.wnrm = mul(nrm, (float3x3)model);
+    o.uv   = v.uv;
     return o;
 }
 
@@ -143,6 +187,78 @@ float hash21(float2 p)
     return frac(p.x * p.y);
 }
 
+float vnoise(float2 p)
+{
+    float2 i = floor(p);
+    float2 f = frac(p);
+    float2 u = f * f * (3.0 - 2.0 * f);
+    float a = hash21(i), b = hash21(i + float2(1, 0)), c = hash21(i + float2(0, 1)), d = hash21(i + float2(1, 1));
+    return lerp(lerp(a, b, u.x), lerp(c, d, u.x), u.y);
+}
+
+float seg_dist(float2 p, float2 a, float2 b)
+{
+    float2 pa = p - a, ba = b - a;
+    float h = saturate(dot(pa, ba) / dot(ba, ba));
+    return length(pa - ba * h);
+}
+
+// Distance to a seven-segment digit in a unit-height cell (x in 0..CELL_W, y up).
+float digit_dist(float2 p, int digit)
+{
+    static const int MASKS[10] = { 0x3F, 0x06, 0x5B, 0x4F, 0x66, 0x6D, 0x7D, 0x07, 0x7F, 0x6F };
+    int m = MASKS[clamp(digit, 0, 9)];
+    p.x -= (p.y - 0.5) * 0.08;                                       // gentle italic
+    const float L = 0.11, R = 0.47, T = 0.90, M = 0.50, B = 0.10, g = 0.035;
+    float d = 1e3;
+    if (m & 0x01) d = min(d, seg_dist(p, float2(L + g, T), float2(R - g, T)));       // a
+    if (m & 0x02) d = min(d, seg_dist(p, float2(R, T - g), float2(R, M + g)));       // b
+    if (m & 0x04) d = min(d, seg_dist(p, float2(R, M - g), float2(R, B + g)));       // c
+    if (m & 0x08) d = min(d, seg_dist(p, float2(L + g, B), float2(R - g, B)));       // d
+    if (m & 0x10) d = min(d, seg_dist(p, float2(L, M - g), float2(L, B + g)));       // e
+    if (m & 0x20) d = min(d, seg_dist(p, float2(L, T - g), float2(L, M + g)));       // f
+    if (m & 0x40) d = min(d, seg_dist(p, float2(L + g, M), float2(R - g, M)));       // g
+    return d;
+}
+
+// Clock face: returns rgb and coverage alpha.
+float4 shade_clock(float2 uv, float3 wpos, float2 duv1, float2 duv2)
+{
+    float cells = clock_cells();
+    float2 q = float2(uv.x - CLOCK_TAG, 1.0 - uv.y);                // 0..1, y up
+    float x = q.x * cells;
+    int cell = (int)min(floor(x), cells - 1.0);
+    float2 p = float2((x - cell) * CELL_W, q.y);
+
+    int hh = (int)clock_time.x, mm = (int)clock_time.y, ss = (int)clock_time.z;
+    int digits[8] = { hh / 10, hh % 10, -1, mm / 10, mm % 10, -1, ss / 10, ss % 10 };
+    int ch = digits[cell];
+    float d;
+    if (ch < 0)
+    {
+        // Colon: two dots that breathe with the seconds.
+        float2 c = float2(CELL_W * 0.5 - 0.02, 0.0);
+        d = min(length(p - float2(c.x, 0.32)), length(p - float2(c.x, 0.68))) - 0.025;
+    }
+    else
+    {
+        d = digit_dist(p, ch);
+    }
+    const float thick = 0.045;
+    // Pixel footprint in cell units (from derivatives taken in uniform flow at the top of ps_main).
+    float aa = max(max(abs(duv1.x) + abs(duv2.x), 1e-5) * cells * CELL_W, abs(duv1.y) + abs(duv2.y)) * 0.75;
+    float core = 1.0 - smoothstep(thick - aa, thick + aa, d);
+    float glow = exp(-max(d - thick, 0.0) * 22.0) * 0.55;
+    float pulse = (ch < 0) ? (0.65 + 0.35 * cos(frac(wall_time) * TAU)) : 1.0;
+
+    float3 tint = lerp(rim_color.rgb, float3(1.0, 1.0, 1.0), 0.45);
+    float3 col = tint * (core * 1.35 + glow * 0.6) * pulse;
+    float dist = length(wpos - eye_pos.xyz);
+    float fogf = saturate((1.0 - exp(-dist * 0.004)) * 0.6);
+    col = lerp(col, bg_bottom.rgb, fogf * (1.0 - core * 0.5));
+    return float4(col, saturate(core + glow * 0.85));
+}
+
 float3 sky(float2 q, float3 moon_sc)
 {
     // q: 0..1 screen position (y down). Deep zenith to a hazy horizon band.
@@ -153,6 +269,20 @@ float3 sky(float2 q, float3 moon_sc)
         float aspect = screen.x * screen.w;
         float2 d = (q - moon_sc.xy) * float2(aspect, 1.0);
         float dist = length(d) / max(moon_sc.z, 1e-3);           // in moon radii
+        float night = 1.0 - sky_state.y;
+
+        // Aurora: soft curtains above the horizon, night only.
+        if (fx.z > 0.5 && night > 0.05)
+        {
+            float x = q.x * aspect;
+            float wave = sin(x * 3.1 + wall_time * 0.05) * 0.06 + vnoise(float2(x * 2.2, wall_time * 0.03)) * 0.10;
+            float base = 0.36 + wave;
+            float band = smoothstep(base - 0.20, base, q.y) * (1.0 - smoothstep(base, base + 0.03, q.y));
+            float rays = 0.55 + 0.45 * vnoise(float2(x * 28.0, wall_time * 0.25));
+            float3 ac = lerp(float3(0.15, 0.95, 0.55), float3(0.55, 0.25, 0.85), smoothstep(base - 0.05, base - 0.22, q.y));
+            col += ac * band * rays * 0.22 * night * sky_state.x;
+        }
+
         float boost = fresnel_power * (1.0 + sky_state.y * 1.5);   // brighter while the cursor moves; bigger sun glow
         col += rim_color.rgb * (exp(-dist * 0.55) * 0.20 + exp(-dist * 2.2) * 0.35) * boost;
 
@@ -165,8 +295,51 @@ float3 sky(float2 q, float3 moon_sc)
             float2 f = frac(px) - 0.5;
             float core = exp(-dot(f, f) * 28.0);
             float tw = 0.65 + 0.35 * sin(morph_factor * TAU * 4.0 + h * 97.0);
-            float vis = (1.0 - smoothstep(0.35, 0.62, q.y)) * smoothstep(2.0, 6.0, dist) * sky_state.x;
+            float vis = (scene.x > 2.5) ? 1.0 : (1.0 - smoothstep(0.35, 0.62, q.y)) * smoothstep(2.0, 6.0, dist) * sky_state.x;
             col += core * tw * vis * (h - 0.985) * 60.0 * float3(0.85, 0.9, 1.0);
+        }
+
+        // Space: a faint Milky Way band behind the planet.
+        if (scene.x > 2.5)
+        {
+            float2 mq = (q - 0.5) * float2(aspect, 1.0);
+            float band = dot(mq, normalize(float2(0.42, 1.0)));
+            float dust = vnoise(mq * 7.0) * 0.6 + vnoise(mq * 19.0) * 0.4;
+            col += float3(0.70, 0.76, 0.95) * exp(-band * band * 30.0) * (0.35 + 0.65 * dust) * 0.035;
+        }
+
+        // Shooting star: one every ~7 s, somewhere in the upper sky, ~0.8 s long.
+        if (fx.x > 0.5 && sky_state.x > 0.05)
+        {
+            float period = 7.0;
+            float idx = floor(wall_time / period);
+            float life = frac(wall_time / period) * period / 0.8;     // 0..1 while alive
+            if (life < 1.0 && hash21(float2(idx, 3.7)) > 0.25)
+            {
+                float2 start = float2(0.15 + 0.7 * hash21(float2(idx, 1.3)), 0.06 + 0.22 * hash21(float2(idx, 9.1)));
+                float dirx = hash21(float2(idx, 5.5)) > 0.5 ? 1.0 : -1.0;
+                float2 dir = normalize(float2(dirx, 0.42));
+                float2 head = start + dir * 0.32 * life;
+                float2 tail = head - dir * 0.11 * saturate(life * 3.0);
+                float2 pq = q * float2(aspect, 1.0);
+                float sd = seg_dist(pq, tail * float2(aspect, 1.0), head * float2(aspect, 1.0));
+                float along = saturate(dot(pq - tail * float2(aspect, 1.0), dir * float2(aspect, 1.0)) /
+                              max(length((head - tail) * float2(aspect, 1.0)), 1e-4));
+                float streak = exp(-sd * screen.y * 0.9) * along * along * (1.0 - life) * sky_state.x;
+                col += float3(0.9, 0.95, 1.0) * streak * 1.6;
+            }
+        }
+
+        // Clouds: thin drifting bands, silver-lit near the moon, warm at sunset.
+        if (fx.y > 0.5)
+        {
+            float2 cq = float2(q.x * aspect * 2.2 + wall_time * 0.006, q.y * 7.0);
+            float n = vnoise(cq) * 0.55 + vnoise(cq * 2.3 + 7.1) * 0.30 + vnoise(cq * 5.1 + 3.3) * 0.15;
+            float band = smoothstep(0.10, 0.28, q.y) * (1.0 - smoothstep(0.48, 0.62, q.y));
+            float cover = smoothstep(0.50, 0.78, n) * band;
+            float lit = 0.25 + 0.75 * exp(-dist * 0.18);
+            float3 cc = lerp(bg_bottom.rgb * 0.55, rim_color.rgb * 0.75, lit);
+            col = lerp(col, cc, cover * 0.75);
         }
     }
     else
@@ -179,64 +352,178 @@ float3 sky(float2 q, float3 moon_sc)
     return col;
 }
 
-float3 shade_object(VSOut i, float3 N, float3 e)
+float3 shade_object(float3 N, float3 e, float3 albedo)
 {
     float3 r = reflect(e, N);
     float  m = 2.0 * sqrt(r.x * r.x + r.y * r.y + (1.0 - r.z) * (1.0 - r.z)) + 1e-5;
     float2 muv = float2(0.5 + r.x / m, 0.5 - r.y / m);
-    float3 col = matcap_tex.SampleLevel(lin_clamp, muv, 0).rgb;
+    float3 col = matcap_tex.SampleLevel(lin_clamp, muv, 0).rgb * albedo;
     col += rim_color.rgb * pow(saturate(1.0 + dot(e, N)), max(fresnel_power, 0.5)); // 1-line Fresnel rim
     return col;
 }
 
-float3 shade_moon(float3 N, float3 e, float2 uv, float3 tn)
+// Relief normal from the A channel (finite differences), tangent-free.
+float3 relief_normal(float3 Ngeo, float2 uvt, float3 dp1, float3 dp2, float2 duv1, float2 duv2, float k)
 {
-    float lit = smoothstep(-0.08, 0.35, dot(N, normalize(sun_dir.xyz)));
-    float mottle = 0.78 + 0.22 * tn.z * tn.z + (tn.x - tn.y) * 0.25;   // maria + crater rims
-    float limb = pow(saturate(dot(N, -e)), 0.35);
-    float3 albedo = float3(0.93, 0.92, 0.88) * mottle;
-    float3 moon_col = albedo * (lit * 1.25 * limb + 0.025);            // + earthshine
+    const float e = 1.5 / 2048.0;
+    float hl = albedo_tex.SampleGrad(lin_wrap, uvt - float2(e, 0.0), duv1, duv2).a;
+    float hr = albedo_tex.SampleGrad(lin_wrap, uvt + float2(e, 0.0), duv1, duv2).a;
+    float hu = albedo_tex.SampleGrad(lin_wrap, uvt - float2(0.0, e), duv1, duv2).a;
+    float hd = albedo_tex.SampleGrad(lin_wrap, uvt + float2(0.0, e), duv1, duv2).a;
+    float3 tn = normalize(float3((hl - hr) * k, (hu - hd) * k, 1.0));
+    return perturb(Ngeo, dp1, dp2, duv1, duv2, tn);
+}
+
+// Lunar surface: real LROC colour, LOLA relief, Lommel-Seeliger-ish reflectance (the flat,
+// bright full-moon look), crisp terminator, faint earthshine. Becomes the sun by day (vistas).
+float3 lunar(float3 N, float3 Ngeo, float3 e, float3 albedo)
+{
+    float3 L = normalize(sun_dir.xyz);
+    float mu0 = saturate(dot(N, L));
+    float mu = saturate(dot(N, -e));
+    float ls = 2.0 * mu0 / (mu0 + mu + 1e-3);
+    float diffuse = lerp(mu0, ls, 0.65) * smoothstep(-0.03, 0.10, dot(Ngeo, L));
+    return albedo * (diffuse * 1.15 + 0.012);                          // + earthshine
+}
+
+float3 shade_moon(float3 Ngeo, float3 e, float2 uv, float3 dp1, float3 dp2, float2 duv1, float2 duv2)
+{
+    // Vista moon: mesh u runs 0..2 across the sphere; the texture's 0 deg longitude faces us.
+    float2 uvt = float2((uv.x - scene.y * 2.0) * 0.5 - 0.25, uv.y);
+    float2 g1 = duv1 * 0.5, g2 = duv2 * 0.5;
+    float4 tex = albedo_tex.SampleGrad(lin_wrap, uvt, g1, g2);
+    float3 N = relief_normal(Ngeo, uvt, dp1, dp2, g1, g2, 3.0);
+    float3 moon_col = lunar(N, Ngeo, e, tex.rgb * 1.25);
+    float limb = pow(saturate(dot(Ngeo, -e)), 0.35);
     float3 sun_col = lerp(rim_color.rgb, float3(1.0, 0.98, 0.92), 0.6) * (1.6 + 0.4 * limb);
     return lerp(moon_col, sun_col, sky_state.y);
 }
 
-float3 shade_ocean(VSOut i, float3 N, float3 e)
+// Object-space position / direction (the model's 3x3 is a pure rotation in the space scene).
+float3 to_object(float3 v) { return mul((float3x3)model, v); }
+
+float ring_alpha_at(float r)
 {
-    float3 L = normalize(moon.xyz - i.wpos);
+    float t = (r - body.z) / max(body.w - body.z, 1e-3);
+    if (t < 0.0 || t > 1.0) return 0.0;
+    return aux_tex.SampleLevel(lin_clamp, float2(t, 0.5), 0).a;
+}
+
+float3 shade_body(float3 wpos, float2 uv, float3 Ngeo, float3 e, float3 dp1, float3 dp2, float2 duv1, float2 duv2)
+{
+    int id = (int)(body.x + 0.5);
+    float2 uvt = float2(uv.x - 0.25, uv.y);
+    float4 tex = albedo_tex.SampleGrad(lin_wrap, uvt, duv1, duv2);
+    float3 N = body.y > 0.0 ? relief_normal(Ngeo, uvt, dp1, dp2, duv1, duv2, 7.0 * body.y) : Ngeo;
+    float3 L = normalize(sun_dir.xyz);
+    float ndl = dot(N, L);
+    float3 col;
+
+    if (id == 0)
+    {
+        col = lunar(N, Ngeo, e, tex.rgb * 1.2);
+    }
+    else if (id == 1)
+    {
+        // Earth: day map, drifting clouds (A), city lights on the night side, sun glint on water.
+        float d = saturate(ndl * 1.05 + 0.03);
+        float clouds = albedo_tex.SampleGrad(lin_wrap, uvt + float2(wall_time * 0.0012, 0.0), duv1, duv2).a;
+        float3 day = tex.rgb;
+        float lum = dot(day, float3(0.3, 0.5, 0.2));
+        float water = saturate((day.b - day.r) * 3.0 + (0.22 - lum) * 2.0);
+        float glint = pow(saturate(dot(reflect(-L, N), -e)), 70.0) * water * 0.9 * d;
+        col = day * d + glint * float3(1.0, 0.95, 0.85);
+        col = lerp(col, float3(1.0, 1.0, 1.0) * saturate(ndl * 1.1 + 0.08), clouds * 0.92);
+        float night = 1.0 - smoothstep(-0.18, 0.06, dot(Ngeo, L));
+        float3 lights = aux_tex.SampleGrad(lin_wrap, uvt, duv1, duv2).rgb;
+        col += lights * float3(1.0, 0.78, 0.45) * night * (1.0 - clouds) * 1.5;
+    }
+    else
+    {
+        float wrap = saturate((ndl + 0.08) / 1.08);
+        col = tex.rgb * wrap * 1.08;
+    }
+
+    // Saturn: the rings' shadow falls across the globe.
+    if (body.w > 0.0)
+    {
+        float3 po = to_object(wpos - model[3].xyz);
+        float3 lo = to_object(L);
+        if (abs(lo.y) > 1e-3)
+        {
+            float t = -po.y / lo.y;
+            if (t > 0.0)
+            {
+                float3 h = po + lo * t;
+                col *= 1.0 - ring_alpha_at(length(h.xz)) * 0.85;
+            }
+        }
+    }
+
+    // Atmosphere: rim glow on the day side, warm tint along the terminator.
+    float fres = pow(1.0 - saturate(dot(Ngeo, -e)), 3.5);
+    float day_side = saturate(dot(Ngeo, L) + 0.35);
+    col += atmo.rgb * atmo.a * fres * day_side * 1.2;
+    col += float3(1.0, 0.45, 0.2) * atmo.a * 0.08 * exp(-abs(dot(Ngeo, L)) * 14.0) * (id == 1 ? 1.0 : 0.3);
+    return col;
+}
+
+float4 shade_ring(float3 wpos, float2 uv, float3 Ngeo, float3 e)
+{
+    float t = saturate(uv.x - RING_TAG);
+    float4 tex = aux_tex.SampleLevel(lin_clamp, float2(t, 0.5), 0);
+    float3 L = normalize(sun_dir.xyz);
+    // The planet's shadow on the rings (ray toward the sun vs. the unit sphere, object space).
+    float3 po = to_object(wpos - model[3].xyz);
+    float3 lo = to_object(L);
+    float b = dot(po, lo);
+    float c = dot(po, po) - 1.0;
+    float disc = b * b - c;
+    float shadow = (disc > 0.0 && -b - sqrt(disc) > 0.0) ? 0.92 : 0.0;
+    float lit = (0.35 + 0.9 * abs(dot(Ngeo, L))) * (1.0 - shadow);
+    float back = (dot(Ngeo, L) * dot(Ngeo, -e) < 0.0) ? 0.55 : 1.0;  // seen from the unlit face
+    return float4(tex.rgb * lit * back * 1.6, tex.a);
+}
+
+float3 shade_ocean(float3 wpos, float3 N, float3 e)
+{
+    float3 L = normalize(moon.xyz - wpos);
     float3 r = reflect(e, N);
     r.y = max(r.y, 0.02);
     float  F = 0.02 + 0.98 * pow(1.0 - saturate(dot(N, -e)), 5.0);    // Schlick, water
     float3 sky_refl = lerp(bg_bottom.rgb, bg_top.rgb, saturate(r.y * 2.5));
     float  rl = saturate(dot(r, L));
     float  glitter = pow(rl, 900.0) * 14.0 + pow(rl, 90.0) * 1.2 + pow(rl, 12.0) * 0.12;
+    float  above = saturate(normalize(moon.xyz).y * 8.0 + 0.3);      // a set moon stops glittering
     float3 deep = lerp(float3(0.002, 0.008, 0.016), bg_bottom.rgb * 0.35, sky_state.y * 0.6);
-    float  sss = saturate(dot(N, -e)) * saturate(i.wpos.y + scene.w) * 0.08; // light through crests
-    float3 col = lerp(deep + rim_color.rgb * sss, sky_refl, F) + rim_color.rgb * glitter * (1.0 + sky_state.y);
+    float  sss = saturate(dot(N, -e)) * saturate(wpos.y + scene.w) * 0.08; // light through crests
+    float3 col = lerp(deep + rim_color.rgb * sss, sky_refl, F) + rim_color.rgb * glitter * (1.0 + sky_state.y) * above;
 
-    float dist = length(i.wpos - eye_pos.xyz);
+    float dist = length(wpos - eye_pos.xyz);
     float fog = 1.0 - exp(-dist * 0.0055);
     fog = max(fog, smoothstep(scene.z * 0.75, scene.z * 0.98, dist));
     return lerp(col, bg_bottom.rgb, saturate(fog));
 }
 
-float3 shade_terrain(VSOut i, float3 N, float3 Ngeo, float3 e)
+float3 shade_terrain(float3 wpos, float2 uv, float3 N, float3 Ngeo, float3 e)
 {
-    float3 L = normalize(moon.xyz - i.wpos);
-    float height = i.wpos.y + scene.w;                                  // above the valley floor
-    float n = normal_tex.SampleLevel(lin_wrap, i.uv * 0.37, 2).r;      // breakup for the snow line
+    float3 L = normalize(moon.xyz - wpos);
+    float  above = saturate(normalize(moon.xyz).y * 6.0 + 0.4);      // moon behind the range = dimmer light
+    float height = wpos.y + scene.w;                                    // above the valley floor
+    float n = normal_tex.SampleLevel(lin_wrap, uv * 0.37, 2).r;        // breakup for the snow line
     float snow = smoothstep(7.0, 12.0, height + (n - 0.5) * 6.0) * smoothstep(0.38, 0.68, Ngeo.y);
     float3 rock = lerp(float3(0.045, 0.05, 0.065), float3(0.11, 0.115, 0.135), saturate(height * 0.08));
     float3 albedo = lerp(rock, float3(0.78, 0.82, 0.92), snow);
 
     float wrap = saturate((dot(N, L) + 0.2) / 1.2);
-    float3 moonlight = rim_color.rgb * wrap * 1.6;
+    float3 moonlight = rim_color.rgb * wrap * 1.6 * above;
     float3 skylight = bg_bottom.rgb * (0.55 + 0.45 * N.y) * 1.4 * (1.0 - 0.6 * sky_state.y);
-    float spec = pow(saturate(dot(reflect(e, N), L)), 28.0) * snow * 0.35;
-    float back = pow(saturate(1.0 + dot(e, N)), 4.0) * saturate(dot(-e, L) * -1.0 + 0.3) * 0.25; // ridge rim toward the moon
+    float spec = pow(saturate(dot(reflect(e, N), L)), 28.0) * snow * 0.35 * above;
+    float back = pow(saturate(1.0 + dot(e, N)), 4.0) * saturate(dot(e, L) + 0.3) * 0.25; // ridge rim toward the moon
     float3 col = albedo * (moonlight + skylight) + rim_color.rgb * (spec + back);
 
     // Atmospheric perspective: thicker low down, fully fogged at the terrain's far edge.
-    float dist = length(i.wpos - eye_pos.xyz);
+    float dist = length(wpos - eye_pos.xyz);
     float low = saturate(1.0 - height / 14.0);
     float fog = (1.0 - exp(-dist * (0.006 + 0.010 * low))) * (1.0 - 0.35 * sky_state.y);
     fog = max(fog, smoothstep(scene.z * 0.72, scene.z * 0.98, dist));
@@ -255,17 +542,34 @@ float4 ps_main(VSOut i) : SV_Target
     float dither = (frac(dot(i.pos.xy, float2(0.06711056, 0.00583715)) * 52.9829189) - 0.5) / 255.0;
 
     float3 col;
+    float alpha = 1.0;
     [branch]
-    if (i.is_bg > 0.5)
+    if (i.kind > 0.5 && i.kind < 1.5)
     {
         col = sky(i.pos.xy * screen.zw, i.moon_sc);
+    }
+    else if (i.kind > 3.5)
+    {
+        float4 c = shade_ring(i.wpos, i.uv, normalize(i.wnrm), normalize(i.wpos - eye_pos.xyz));
+        col = c.rgb;
+        alpha = c.a;
+    }
+    else if (i.kind > 2.5)
+    {
+        float4 c = shade_clock(i.uv, i.wpos, duv1, duv2);
+        col = c.rgb;
+        alpha = c.a;
+    }
+    else if (scene.x > 2.5)
+    {
+        col = shade_body(i.wpos, i.uv, normalize(i.wnrm), normalize(i.wpos - eye_pos.xyz), dp1, dp2, duv1, duv2);
     }
     else
     {
         float3 Ngeo = normalize(i.wnrm);
         float  scale = (scene.x > 0.5) ? 1.0 : 3.0;
         // Ocean ripples drift: whole-tile offsets per loop keep the wrap seamless.
-        float2 drift = (scene.x > 1.5 && i.uv.x < scene.y) ? morph_factor * float2(3.0, 2.0) : float2(0.0, 0.0);
+        float2 drift = (scene.x > 1.5 && i.kind < 1.5) ? morph_factor * float2(3.0, 2.0) : float2(0.0, 0.0);
         float3 tn = normal_tex.SampleGrad(lin_wrap, i.uv * scale + drift, duv1 * scale, duv2 * scale).xyz * 2.0 - 1.0;
         float3 tn_raw = tn;
         tn.xy *= rim_color.a;
@@ -273,13 +577,16 @@ float4 ps_main(VSOut i) : SV_Target
         float3 e = normalize(i.wpos - eye_pos.xyz);
 
         if (scene.x < 0.5)
-            col = shade_object(i, N, e);
-        else if (i.uv.x > scene.y)
-            col = shade_moon(Ngeo, e, i.uv, tn_raw);
+        {
+            float3 albedo = body.x > 0.5 ? albedo_tex.SampleGrad(lin_wrap, i.uv, duv1, duv2).rgb : float3(1.0, 1.0, 1.0);
+            col = shade_object(N, e, albedo);
+        }
+        else if (i.kind > 1.5)
+            col = shade_moon(Ngeo, e, i.uv, dp1, dp2, duv1, duv2);
         else if (scene.x > 1.5)
-            col = shade_ocean(i, N, e);
+            col = shade_ocean(i.wpos, N, e);
         else
-            col = shade_terrain(i, N, Ngeo, e);
+            col = shade_terrain(i.wpos, i.uv, N, Ngeo, e);
     }
-    return float4(col * fade + dither, 1.0);
+    return float4(col * fade + dither, alpha);
 }

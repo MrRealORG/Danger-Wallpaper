@@ -1,7 +1,9 @@
 //! blood-wallpaper: ultra-light native 3D live wallpaper for Windows 10/11.
 //!
 //! Usage: blood-wallpaper.exe [model.glb] [--material ceramic|chrome|glass|gold]
-//! Settings: blood-wallpaper.ini beside the exe (created on first run; tray > Open Settings).
+//! Settings: tray > Settings (native window), stored in blood-wallpaper.ini beside the exe.
+//! Interaction: drag the moon or the 3D clock across the sky (they can set behind the mountains);
+//! drag the floating object to spin it.
 //!
 //! Loop design (one thread):
 //! * Visible:  render, then sleep on a high-resolution waitable timer while still waking for
@@ -19,9 +21,12 @@ mod mesh;
 mod occlusion;
 mod renderer;
 mod scene;
+mod settings_ui;
 mod sky;
+mod space;
 mod textures;
 mod tray;
+mod vista;
 
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -49,7 +54,9 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 // Written by the window procedure / WinEvent callback, read by the loop. No locks, no heap.
 
 static QUIT: AtomicBool = AtomicBool::new(false);
-static RELOAD: AtomicBool = AtomicBool::new(false);
+pub(crate) static RELOAD: AtomicBool = AtomicBool::new(false);
+/// Tray "Reload": also re-read the model file even if its path did not change.
+static MANUAL_RELOAD: AtomicBool = AtomicBool::new(false);
 static DISPLAY_CHANGED: AtomicBool = AtomicBool::new(false);
 static SHELL_RESTARTED: AtomicBool = AtomicBool::new(false);
 static OCCLUSION_DIRTY: AtomicBool = AtomicBool::new(true);
@@ -63,7 +70,7 @@ static MATERIAL_REQUEST: AtomicU32 = AtomicU32::new(0);
 // Menu check-mark state mirrored by the loop.
 static CUR_MATERIAL: AtomicU32 = AtomicU32::new(0);
 static CUSTOM_MATCAP: AtomicBool = AtomicBool::new(false);
-static AUTOSTART_ON: AtomicBool = AtomicBool::new(false);
+pub(crate) static AUTOSTART_ON: AtomicBool = AtomicBool::new(false);
 /// 0 = no request, otherwise scene::Mode index + 1.
 static SCENE_REQUEST: AtomicU32 = AtomicU32::new(0);
 static CUR_SCENE: AtomicU32 = AtomicU32::new(0);
@@ -96,7 +103,11 @@ unsafe extern "system" fn control_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
     match msg {
         tray::WM_TRAY => {
             let ev = (lp.0 & 0xFFFF) as u32;
-            if ev == WM_RBUTTONUP || ev == WM_CONTEXTMENU || ev == WM_LBUTTONUP {
+            if ev == WM_LBUTTONDBLCLK {
+                OPEN_SETTINGS.store(true, Ordering::Relaxed);
+                return LRESULT(0);
+            }
+            if ev == WM_RBUTTONUP || ev == WM_CONTEXTMENU {
                 let st = tray::MenuState {
                     material: Material::ALL[CUR_MATERIAL.load(Ordering::Relaxed) as usize % Material::ALL.len()],
                     custom_matcap: CUSTOM_MATCAP.load(Ordering::Relaxed),
@@ -105,7 +116,10 @@ unsafe extern "system" fn control_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
                     scene: Mode::ALL[CUR_SCENE.load(Ordering::Relaxed) as usize % Mode::ALL.len()],
                 };
                 match tray::show_menu(hwnd, &st) {
-                    tray::CMD_RELOAD => RELOAD.store(true, Ordering::Relaxed),
+                    tray::CMD_RELOAD => {
+                        MANUAL_RELOAD.store(true, Ordering::Relaxed);
+                        RELOAD.store(true, Ordering::Relaxed);
+                    }
                     tray::CMD_EXIT => QUIT.store(true, Ordering::Relaxed),
                     tray::CMD_AUTOSTART => TOGGLE_AUTOSTART.store(true, Ordering::Relaxed),
                     tray::CMD_SETTINGS => OPEN_SETTINGS.store(true, Ordering::Relaxed),
@@ -274,25 +288,72 @@ fn file_stamp(path: &Path) -> Option<std::time::SystemTime> {
     std::fs::metadata(path).and_then(|m| m.modified()).ok()
 }
 
-/// Geometry for the current settings: landscape, the user's .glb, or the torus knot.
-fn build_mesh(s: &Settings) -> (Option<PathBuf>, mesh::MeshData) {
+type ModelTexture = Option<std::sync::Arc<mesh::GlbTexture>>;
+
+/// Geometry for the current settings: landscape, ocean, a planet, the user's .glb, or the knot.
+fn build_mesh(s: &Settings) -> (Option<PathBuf>, mesh::MeshData, ModelTexture) {
     match s.scene {
         Mode::Landscape => {
             let m = mesh::landscape();
             log(&format!("landscape ready ({} triangles)", m.mesh_index_count / 3));
-            (None, m)
+            (None, m, None)
         }
         Mode::Ocean => {
             let m = mesh::ocean();
             log(&format!("ocean ready ({} triangles)", m.mesh_index_count / 3));
-            (None, m)
+            (None, m, None)
         }
+        Mode::Space => (None, mesh::space_body(s.body.info().ring), None),
         Mode::Object => {
             let path = find_model(&s.model);
-            let m = load_mesh(path.as_deref());
-            (path, m)
+            let (m, t) = load_mesh(path.as_deref());
+            (path, m, t.map(std::sync::Arc::new))
         }
     }
+}
+
+fn make_look(s: &Settings, tex: &ModelTexture) -> Look {
+    let mut l = Look::from_settings(s);
+    l.model_texture = tex.clone();
+    l
+}
+
+/// Planet / moon orientation: spin about its own axis (plus your drag), axial tilt, a slight
+/// lean toward you; the Blood core's parallax offset is scaled down to planet size.
+fn space_model(m: &mut [f32; 16], body: space::Body, t: f32, drag_yaw: f32, drag_pitch: f32) {
+    let info = body.info();
+    let mut yaw = t * info.spin + drag_yaw;
+    // A slight lean toward you; more for Saturn so its rings open up.
+    let mut pitch = if body == space::Body::Saturn { -0.42 } else { -0.28 } + drag_pitch;
+    if body == space::Body::Moon {
+        // Tidally locked: the near side faces us, rocking gently (libration).
+        yaw += 0.12 * (t * 0.07).sin();
+        pitch = -0.04 + 0.09 * (t * 0.05).sin() + drag_pitch;
+    }
+    let tilt = -info.tilt.to_radians();
+    let (sy, cy) = yaw.sin_cos();
+    let (sz, cz) = tilt.sin_cos();
+    let (sp, cp) = pitch.sin_cos();
+    let ry = [[cy, 0.0, -sy], [0.0, 1.0, 0.0], [sy, 0.0, cy]];
+    let rz = [[cz, sz, 0.0], [-sz, cz, 0.0], [0.0, 0.0, 1.0]];
+    let rx = [[1.0, 0.0, 0.0], [0.0, cp, sp], [0.0, -sp, cp]];
+    let mul = |a: [[f32; 3]; 3], b: [[f32; 3]; 3]| {
+        let mut r = [[0.0f32; 3]; 3];
+        for i in 0..3 {
+            for j in 0..3 {
+                r[i][j] = a[i][0] * b[0][j] + a[i][1] * b[1][j] + a[i][2] * b[2][j];
+            }
+        }
+        r
+    };
+    let r = mul(mul(ry, rz), rx);
+    let (tx, ty) = (m[12] * 0.06, m[13] * 0.06);
+    *m = [
+        r[0][0], r[0][1], r[0][2], 0.0,
+        r[1][0], r[1][1], r[1][2], 0.0,
+        r[2][0], r[2][1], r[2][2], 0.0,
+        tx, ty, 0.0, 1.0,
+    ];
 }
 
 fn mirror_menu_state(s: &Settings) {
@@ -301,15 +362,34 @@ fn mirror_menu_state(s: &Settings) {
     CUSTOM_MATCAP.store(s.matcap.as_ref().is_some_and(|p| p.is_file()), Ordering::Relaxed);
 }
 
-fn open_settings_file() {
-    let path = config::settings_path();
-    if !path.is_file() {
-        Settings::default().save();
+/// Clock digits and sky FX for the current settings (local time read once per frame: cheap).
+fn vista_state(s: &Settings, it: &vista::Interact) -> renderer::Vista {
+    let st = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+    let mut h = st.wHour as f32;
+    if !s.clock_24h {
+        h = (st.wHour % 12) as f32;
+        if h == 0.0 {
+            h = 12.0;
+        }
     }
-    let wide: Vec<u16> = path.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
-    unsafe {
-        windows::Win32::UI::Shell::ShellExecuteW(None, w!("open"), PCWSTR(wide.as_ptr()), None, None, SW_SHOWNORMAL);
+    let l = vista::layout(s.scene);
+    let c = it.clock_world(s.scene);
+    let on = |b: bool| if b { 1.0 } else { 0.0 };
+    renderer::Vista {
+        moon: it.moon_world(s.scene),
+        clock: [c[0], c[1], c[2], l.clock_height],
+        clock_time: [h, st.wMinute as f32, st.wSecond as f32, on(s.clock_seconds)],
+        fx: [on(s.shooting_stars), on(s.clouds), on(s.aurora), on(s.clock)],
     }
+}
+
+fn save_spots(s: &mut Settings, it: &vista::Interact) {
+    let moon = Some(it.moon_azel());
+    let clock = Some(it.clock_azel());
+    s.set_spots(s.scene, moon, clock);
+    let mut saved = Settings::load_or_create();
+    saved.set_spots(s.scene, moon, clock);
+    saved.save();
 }
 
 /// Explicit path, else `model.glb` beside the exe, else `assets/model.glb` in the working dir.
@@ -324,17 +404,22 @@ fn find_model(explicit: &Option<PathBuf>) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
-fn load_mesh(path: Option<&Path>) -> mesh::MeshData {
+fn load_mesh(path: Option<&Path>) -> (mesh::MeshData, Option<mesh::GlbTexture>) {
     if let Some(p) = path {
         match mesh::load_glb(p) {
-            Ok(m) => {
-                log(&format!("loaded {} ({} triangles)", p.display(), m.mesh_index_count / 3));
-                return m;
+            Ok((m, t)) => {
+                log(&format!(
+                    "loaded {} ({} triangles{})",
+                    p.display(),
+                    m.mesh_index_count / 3,
+                    if t.is_some() { ", textured" } else { "" }
+                ));
+                return (m, t);
             }
             Err(e) => log(&format!("model load failed, using procedural torus knot: {e}")),
         }
     }
-    mesh::torus_knot()
+    (mesh::torus_knot(), None)
 }
 
 /// Trim the working set after startup / reloads (CPU-side texture + mesh copies are gone).
@@ -506,8 +591,8 @@ fn run() -> windows::core::Result<()> {
         ]
     };
 
-    let (mut model_path, mut mesh) = build_mesh(&settings);
-    let mut look = Look::from_settings(&settings);
+    let (mut model_path, mut mesh, mut model_tex) = build_mesh(&settings);
+    let mut look = make_look(&settings, &model_tex);
     let (mut surface, mut host, mut renderer) =
         build_surface(&look, settings.msaa, &mesh).ok_or_else(|| windows::core::Error::from(E_FAIL))?;
     // CPU-side mesh is only needed again for device-loss rebuilds; keep it (small) and trim pages.
@@ -557,6 +642,9 @@ fn run() -> windows::core::Result<()> {
     let mut next_due = 0i64;
     let mut fade = 0.0f64;
     let mut sky_minute = sky::minute_stamp();
+    let (m0, c0) = settings.spots(settings.scene);
+    let mut interact = vista::Interact::new(settings.scene, m0, c0);
+    let mut manual_reload = false;
 
     'main: loop {
         // ---- drain the message queue
@@ -564,6 +652,9 @@ fn run() -> windows::core::Result<()> {
             while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
                 if msg.message == WM_QUIT {
                     break 'main;
+                }
+                if settings_ui::translate(&msg) {
+                    continue;
                 }
                 let _ = TranslateMessage(&msg);
                 DispatchMessageW(&msg);
@@ -622,37 +713,59 @@ fn run() -> windows::core::Result<()> {
             }
         }
 
-        // ---- tray: reload model + settings
+        // ---- reload (tray, Settings window, or the ini saved in an editor)
+        if MANUAL_RELOAD.swap(false, Ordering::Relaxed) {
+            manual_reload = true;
+        }
         if RELOAD.swap(false, Ordering::Relaxed) {
-            let old_msaa = settings.msaa;
-            let old_scene = settings.scene;
+            let old = settings.clone();
             settings = effective_settings(&args);
             settings_stamp = file_stamp(&settings_file);
             mirror_menu_state(&settings);
+            AUTOSTART_ON.store(autostart::is_enabled(), Ordering::Relaxed);
             tray::set_icon_material(settings.material);
             tray::refresh(control);
-            look = Look::from_settings(&settings);
-            let built = build_mesh(&settings);
-            model_path = built.0.or(model_path);
-            mesh = built.1;
-            if settings.scene != old_scene {
+            // Geometry only when it actually changed (toggles and colours apply instantly).
+            let new_geometry = settings.scene != old.scene
+                || settings.model != old.model
+                || (settings.scene == Mode::Space && settings.body != old.body)
+                || manual_reload;
+            manual_reload = false;
+            if new_geometry {
+                let built = build_mesh(&settings);
+                model_path = built.0.or(model_path);
+                mesh = built.1;
+                model_tex = built.2;
+            }
+            look = make_look(&settings, &model_tex);
+            if settings.scene != old.scene {
                 state = SceneState::default();
                 fade = 0.0;
+            } else if settings.material != old.material || settings.matcap != old.matcap {
+                fade = fade.min(0.35);
             }
-            if settings.msaa != old_msaa {
+            if !interact.is_dragging() {
+                let (m, c) = settings.spots(settings.scene);
+                interact.place(settings.scene, m, c);
+            }
+            if settings.msaa != old.msaa {
                 // Sample count lives in the render targets: rebuild the renderer.
                 drop(renderer);
                 renderer = Renderer::new(surface, fr, &look, settings.msaa, &mesh)?;
             } else {
-                if let Err(e) = renderer.upload_mesh(&mesh) {
-                    log(&format!("mesh upload failed: {e}"));
+                if new_geometry {
+                    if let Err(e) = renderer.upload_mesh(&mesh) {
+                        log(&format!("mesh upload failed: {e}"));
+                    }
                 }
                 if let Err(e) = renderer.set_look(&look) {
                     log(&format!("look update failed: {e}"));
                 }
             }
             interval = interval.max(1.0 / settings.active_fps);
-            trim_memory();
+            if new_geometry {
+                trim_memory();
+            }
         }
 
         // ---- tray: material picker (saved to the settings file)
@@ -669,7 +782,7 @@ fn run() -> windows::core::Result<()> {
             tray::set_icon_material(settings.material);
             tray::refresh(control);
             fade = fade.min(0.35);
-            look = Look::from_settings(&settings);
+            look = make_look(&settings, &model_tex);
             if let Err(e) = renderer.set_look(&look) {
                 log(&format!("material change failed: {e}"));
             }
@@ -687,10 +800,11 @@ fn run() -> windows::core::Result<()> {
                 saved.save();
                 settings_stamp = file_stamp(&settings_file);
                 mirror_menu_state(&settings);
-                look = Look::from_settings(&settings);
                 let built = build_mesh(&settings);
                 model_path = built.0.or(model_path);
                 mesh = built.1;
+                model_tex = built.2;
+                look = make_look(&settings, &model_tex);
                 if let Err(e) = renderer.upload_mesh(&mesh) {
                     log(&format!("mesh upload failed: {e}"));
                 }
@@ -699,6 +813,8 @@ fn run() -> windows::core::Result<()> {
                 }
                 state = SceneState::default();
                 fade = 0.0;
+                let (m, c) = settings.spots(settings.scene);
+                interact.place(settings.scene, m, c);
                 trim_memory();
             }
         }
@@ -724,7 +840,7 @@ fn run() -> windows::core::Result<()> {
             }
         }
         if OPEN_SETTINGS.swap(false, Ordering::Relaxed) {
-            open_settings_file();
+            settings_ui::open();
         }
 
         // ---- occlusion (event-driven, debounced)
@@ -790,10 +906,11 @@ fn run() -> windows::core::Result<()> {
         scene_time += dt;
 
         let mut pt = POINT::default();
-        if unsafe { GetCursorPos(&mut pt) }.is_ok() && (pt.x != last_cursor.x || pt.y != last_cursor.y) {
+        let have_cursor = unsafe { GetCursorPos(&mut pt) }.is_ok();
+        let over_desktop = have_cursor && desktop::is_desktop_window(unsafe { WindowFromPoint(pt) }, &host, surface);
+        if have_cursor && (pt.x != last_cursor.x || pt.y != last_cursor.y) {
             last_cursor = pt;
-            let over = unsafe { WindowFromPoint(pt) };
-            if desktop::is_desktop_window(over, &host, surface) {
+            if over_desktop {
                 last_move = now_s;
                 let p = fr.primary;
                 let hw = ((p.right - p.left) as f32 * 0.5).max(1.0);
@@ -812,6 +929,49 @@ fn run() -> windows::core::Result<()> {
         fade = (fade + dt / FADE_IN_S).min(1.0);
         let f = fade as f32;
         uniforms._pad[0] = f * f * (3.0 - 2.0 * f); // smoothstep fade-in
+        uniforms._pad[1] = (scene_time % 3600.0) as f32; // wall time for sky FX
+
+        // ---- click and drag: moon / clock in the vistas, spin for the object
+        let lbutton = {
+            use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
+            // Respect swapped buttons (left-handed mouse settings).
+            let vk = if unsafe { GetSystemMetrics(SM_SWAPBUTTON) } != 0 { VK_RBUTTON } else { VK_LBUTTON };
+            (unsafe { GetAsyncKeyState(vk.0 as i32) } as u16 & 0x8000) != 0
+        };
+        let cells = if settings.clock_seconds { 8.0 } else { 5.0 };
+        let step = interact.step(
+            settings.scene,
+            lbutton,
+            (pt.x as f32, pt.y as f32),
+            over_desktop,
+            &renderer.projection(),
+            cells,
+            settings.clock,
+            dt as f32,
+        );
+        if step.busy {
+            last_move = now_s; // full frame rate while dragging / settling
+        }
+        if step.released {
+            save_spots(&mut settings, &interact);
+            settings_stamp = file_stamp(&settings_file);
+        }
+        match settings.scene {
+            Mode::Object => vista::apply_spin(&mut uniforms.model_matrix, interact.yaw, interact.pitch),
+            Mode::Space => {
+                space_model(&mut uniforms.model_matrix, settings.body, scene_time as f32, interact.yaw, interact.pitch);
+                let mut v = renderer::Vista::default();
+                v.fx[0] = if settings.shooting_stars { 1.0 } else { 0.0 };
+                if let Err(e) = renderer.set_vista(&v) {
+                    log(&format!("space update failed: {e}"));
+                }
+            }
+            _ => {
+                if let Err(e) = renderer.set_vista(&vista_state(&settings, &interact)) {
+                    log(&format!("vista update failed: {e}"));
+                }
+            }
+        }
 
         if let Err(e) = renderer.render(&uniforms) {
             log(&format!("device lost ({e}); rebuilding"));

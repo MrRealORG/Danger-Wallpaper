@@ -19,43 +19,62 @@ const MAX_EDGE: u32 = 1024;
 pub fn load(path: &std::path::Path) -> Result<Image, String> {
     let wide: Vec<u16> = path.as_os_str().encode_wide_nul();
     unsafe {
-        let factory: IWICImagingFactory =
-            CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).map_err(|e| format!("WIC: {e}"))?;
+        let factory = factory()?;
         let decoder = factory
             .CreateDecoderFromFilename(PCWSTR(wide.as_ptr()), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand)
             .map_err(|e| format!("open {}: {e}", path.display()))?;
-        let frame = decoder.GetFrame(0).map_err(|e| format!("frame: {e}"))?;
-
-        let (mut w, mut h) = (0u32, 0u32);
-        frame.GetSize(&mut w, &mut h).map_err(|e| format!("size: {e}"))?;
-        if w == 0 || h == 0 {
-            return Err(format!("{} is empty", path.display()));
-        }
-
-        let mut source: IWICBitmapSource = frame.cast().map_err(|e| format!("{e}"))?;
-        let scale = (MAX_EDGE as f32 / w.max(h) as f32).min(1.0);
-        if scale < 1.0 {
-            let nw = ((w as f32 * scale) as u32).max(1);
-            let nh = ((h as f32 * scale) as u32).max(1);
-            let scaler = factory.CreateBitmapScaler().map_err(|e| format!("{e}"))?;
-            scaler
-                .Initialize(&source, nw, nh, WICBitmapInterpolationModeHighQualityCubic)
-                .map_err(|e| format!("scale: {e}"))?;
-            source = scaler.cast().map_err(|e| format!("{e}"))?;
-            w = nw;
-            h = nh;
-        }
-
-        let converter = factory.CreateFormatConverter().map_err(|e| format!("{e}"))?;
-        converter
-            .Initialize(&source, &GUID_WICPixelFormat32bppRGBA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom)
-            .map_err(|e| format!("convert: {e}"))?;
-
-        let stride = w * 4;
-        let mut rgba = vec![0u8; (stride * h) as usize];
-        converter.CopyPixels(std::ptr::null(), stride, &mut rgba).map_err(|e| format!("pixels: {e}"))?;
-        Ok(Image { width: w, height: h, rgba })
+        decode(&factory, &decoder, MAX_EDGE)
     }
+}
+
+/// Decode an image held in memory (embedded assets, textures inside a .glb).
+pub fn load_bytes(bytes: &[u8], max_edge: u32) -> Result<Image, String> {
+    unsafe {
+        let factory = factory()?;
+        let stream = factory.CreateStream().map_err(|e| format!("stream: {e}"))?;
+        stream.InitializeFromMemory(bytes).map_err(|e| format!("stream: {e}"))?;
+        let decoder = factory
+            .CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand)
+            .map_err(|e| format!("decode: {e}"))?;
+        decode(&factory, &decoder, max_edge)
+    }
+}
+
+unsafe fn factory() -> Result<IWICImagingFactory, String> {
+    CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).map_err(|e| format!("WIC: {e}"))
+}
+
+unsafe fn decode(factory: &IWICImagingFactory, decoder: &IWICBitmapDecoder, max_edge: u32) -> Result<Image, String> {
+    let frame = decoder.GetFrame(0).map_err(|e| format!("frame: {e}"))?;
+    let (mut w, mut h) = (0u32, 0u32);
+    frame.GetSize(&mut w, &mut h).map_err(|e| format!("size: {e}"))?;
+    if w == 0 || h == 0 {
+        return Err("empty image".into());
+    }
+
+    let mut source: IWICBitmapSource = frame.cast().map_err(|e| format!("{e}"))?;
+    let scale = (max_edge as f32 / w.max(h) as f32).min(1.0);
+    if scale < 1.0 {
+        let nw = ((w as f32 * scale) as u32).max(1);
+        let nh = ((h as f32 * scale) as u32).max(1);
+        let scaler = factory.CreateBitmapScaler().map_err(|e| format!("{e}"))?;
+        scaler
+            .Initialize(&source, nw, nh, WICBitmapInterpolationModeHighQualityCubic)
+            .map_err(|e| format!("scale: {e}"))?;
+        source = scaler.cast().map_err(|e| format!("{e}"))?;
+        w = nw;
+        h = nh;
+    }
+
+    let converter = factory.CreateFormatConverter().map_err(|e| format!("{e}"))?;
+    converter
+        .Initialize(&source, &GUID_WICPixelFormat32bppRGBA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom)
+        .map_err(|e| format!("convert: {e}"))?;
+
+    let stride = w * 4;
+    let mut rgba = vec![0u8; (stride * h) as usize];
+    converter.CopyPixels(std::ptr::null(), stride, &mut rgba).map_err(|e| format!("pixels: {e}"))?;
+    Ok(Image { width: w, height: h, rgba })
 }
 
 trait EncodeWideNul {

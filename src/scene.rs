@@ -68,15 +68,18 @@ pub enum Mode {
     Landscape,
     /// Moonlit ocean: same camera parallax as the landscape, animated sea.
     Ocean,
+    /// Planets & Moon close-up (real texture maps); camera parallax from the landscape core.
+    Space,
 }
 
 impl Mode {
-    pub const ALL: [Mode; 3] = [Mode::Landscape, Mode::Ocean, Mode::Object];
+    pub const ALL: [Mode; 4] = [Mode::Landscape, Mode::Ocean, Mode::Space, Mode::Object];
 
     pub fn name(self) -> &'static str {
         match self {
             Mode::Landscape => "landscape",
             Mode::Ocean => "ocean",
+            Mode::Space => "space",
             Mode::Object => "object",
         }
     }
@@ -85,6 +88,7 @@ impl Mode {
         match s.trim().to_ascii_lowercase().as_str() {
             "landscape" | "mountains" => Some(Mode::Landscape),
             "ocean" | "sea" => Some(Mode::Ocean),
+            "space" | "planets" | "planet" | "moon" => Some(Mode::Space),
             "object" | "model" => Some(Mode::Object),
             _ => None,
         }
@@ -96,7 +100,7 @@ impl Mode {
 
     /// Scenes viewed from a camera standing in the world (sky, moon, time of day).
     pub fn is_vista(self) -> bool {
-        self != Mode::Object
+        matches!(self, Mode::Landscape | Mode::Ocean)
     }
 }
 
@@ -107,7 +111,7 @@ pub fn step(mode: Mode, input: &FrameInput, state: &mut SceneState, out: &mut Fr
     unsafe {
         match mode {
             Mode::Object => blood_step_scene(input, state, out),
-            Mode::Landscape | Mode::Ocean => blood_step_landscape(input, state, out),
+            Mode::Landscape | Mode::Ocean | Mode::Space => blood_step_landscape(input, state, out),
         }
     }
 }

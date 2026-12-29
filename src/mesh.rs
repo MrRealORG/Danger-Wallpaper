@@ -19,6 +19,8 @@ pub const OCEAN_MOON_POS: [f32; 3] = [-14.0, 30.0, 300.0];
 pub const OCEAN_MOON_RADIUS: f32 = 12.0;
 /// Vertices whose uv.x is beyond this belong to the moon (shader material tag).
 pub const MOON_UV_TAG: f32 = 100.0;
+/// Vertices whose uv.x is beyond this belong to the 3D clock quad (placed by the vertex shader).
+pub const CLOCK_UV_TAG: f32 = 300.0;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
@@ -235,6 +237,7 @@ pub fn landscape() -> MeshData {
     }
 
     push_moon(&mut vertices, &mut indices, MOON_POS, MOON_RADIUS);
+    push_clock(&mut vertices, &mut indices);
 
     let mesh_index_count = indices.len() as u32;
     let b = vertices.len() as u32;
@@ -243,6 +246,69 @@ pub fn landscape() -> MeshData {
     vertices.push(Vertex { pos: [-1.0, 3.0, 0.0], normal: [0.0; 3], uv: [0.0; 2] });
     indices.extend_from_slice(&[b, b + 1, b + 2]);
     MeshData { vertices, indices, mesh_index_count }
+}
+
+/// Vertices whose uv.x is beyond this belong to Saturn's rings (uv.x - tag = 0 inner .. 1 outer).
+pub const RING_UV_TAG: f32 = 500.0;
+
+/// Planet / Moon close-up: a unit sphere with plain equirectangular UVs, optional rings.
+/// ~37k triangles for the sphere, smooth even at full-screen size.
+pub fn space_body(ring: Option<(f32, f32)>) -> MeshData {
+    const SLICES: usize = 192;
+    const STACKS: usize = 96;
+    let mut vertices = Vec::with_capacity((SLICES + 1) * (STACKS + 1) + 260 + 3);
+    let mut indices: Vec<u32> = Vec::with_capacity(SLICES * STACKS * 6 + 128 * 6 + 3);
+    for st in 0..=STACKS {
+        let v = st as f32 / STACKS as f32;
+        let phi = v * std::f32::consts::PI;
+        for sl in 0..=SLICES {
+            let u = sl as f32 / SLICES as f32;
+            let theta = u * std::f32::consts::TAU;
+            let n = [phi.sin() * theta.cos(), phi.cos(), phi.sin() * theta.sin()];
+            vertices.push(Vertex { pos: n, normal: n, uv: [u, v] });
+        }
+    }
+    let ring_w = (SLICES + 1) as u32;
+    for st in 0..STACKS as u32 {
+        for sl in 0..SLICES as u32 {
+            let a = st * ring_w + sl;
+            let b = a + ring_w;
+            indices.extend_from_slice(&[a, b, a + 1, a + 1, b, b + 1]);
+        }
+    }
+    if let Some((r0, r1)) = ring {
+        const SEG: usize = 160;
+        let base = vertices.len() as u32;
+        for k in 0..=SEG {
+            let t = k as f32 / SEG as f32;
+            let a = t * std::f32::consts::TAU;
+            let (s, c) = a.sin_cos();
+            for (j, r) in [r0, r1].iter().enumerate() {
+                vertices.push(Vertex { pos: [c * r, 0.0, s * r], normal: [0.0, 1.0, 0.0], uv: [RING_UV_TAG + j as f32, t] });
+            }
+        }
+        for k in 0..SEG as u32 {
+            let a = base + k * 2;
+            indices.extend_from_slice(&[a, a + 2, a + 1, a + 1, a + 2, a + 3]);
+        }
+    }
+    let mesh_index_count = indices.len() as u32;
+    let b = vertices.len() as u32;
+    vertices.push(Vertex { pos: [-1.0, -1.0, 0.0], normal: [0.0; 3], uv: [0.0; 2] });
+    vertices.push(Vertex { pos: [3.0, -1.0, 0.0], normal: [0.0; 3], uv: [0.0; 2] });
+    vertices.push(Vertex { pos: [-1.0, 3.0, 0.0], normal: [0.0; 3], uv: [0.0; 2] });
+    indices.extend_from_slice(&[b, b + 1, b + 2]);
+    MeshData { vertices, indices, mesh_index_count }
+}
+
+/// The 3D clock: one quad the vertex shader places in the world (so mountains can hide it)
+/// and the pixel shader draws seven-segment digits on.
+fn push_clock(vertices: &mut Vec<Vertex>, indices: &mut Vec<u32>) {
+    let b = vertices.len() as u32;
+    for (u, v) in [(0.0f32, 0.0f32), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)] {
+        vertices.push(Vertex { pos: [0.0; 3], normal: [0.0, 0.0, -1.0], uv: [CLOCK_UV_TAG + u, v] });
+    }
+    indices.extend_from_slice(&[b, b + 1, b + 2, b + 2, b + 1, b + 3]);
 }
 
 /// Moon: UV sphere with lat/long UVs (the normal map gives it craters), tagged via uv.x.
@@ -297,6 +363,7 @@ pub fn ocean() -> MeshData {
         }
     }
     push_moon(&mut vertices, &mut indices, OCEAN_MOON_POS, OCEAN_MOON_RADIUS);
+    push_clock(&mut vertices, &mut indices);
 
     let mesh_index_count = indices.len() as u32;
     let b = vertices.len() as u32;
@@ -309,7 +376,15 @@ pub fn ocean() -> MeshData {
 
 // ----------------------------------------------------------------------------- glTF
 
-pub fn load_glb(path: &Path) -> Result<MeshData, String> {
+/// Base-colour image found inside a .glb (PNG / JPEG bytes, decoded later by WIC).
+#[derive(Debug)]
+pub struct GlbTexture {
+    pub bytes: Vec<u8>,
+}
+
+/// Loads a .glb: geometry plus the first base-colour texture it carries, so models from free
+/// libraries (NASA 3D Resources, Poly Haven, Sketchfab downloads) keep their real surfaces.
+pub fn load_glb(path: &Path) -> Result<(MeshData, Option<GlbTexture>), String> {
     let bytes = std::fs::read(path).map_err(|e| format!("read {}: {e}", path.display()))?;
     let gltf = gltf::Gltf::from_slice(&bytes).map_err(|e| format!("parse {}: {e}", path.display()))?;
     let blob = gltf.blob.as_deref();
@@ -324,6 +399,7 @@ pub fn load_glb(path: &Path) -> Result<MeshData, String> {
 
     let mut vertices: Vec<Vertex> = Vec::new();
     let mut indices: Vec<u32> = Vec::new();
+    let mut texture: Option<GlbTexture> = None;
 
     let scene = gltf.default_scene().or_else(|| gltf.scenes().next()).ok_or("glb has no scene")?;
     let mut stack: Vec<(gltf::Node, [[f32; 4]; 4])> =
@@ -335,6 +411,18 @@ pub fn load_glb(path: &Path) -> Result<MeshData, String> {
             for prim in mesh.primitives() {
                 if prim.mode() != gltf::mesh::Mode::Triangles {
                     continue;
+                }
+                if texture.is_none() {
+                    if let Some(info) = prim.material().pbr_metallic_roughness().base_color_texture() {
+                        if let gltf::image::Source::View { view, .. } = info.texture().source().source() {
+                            if let Some(buf) = buffers.get(view.buffer().index()) {
+                                let (o, l) = (view.offset(), view.length());
+                                if o + l <= buf.len() {
+                                    texture = Some(GlbTexture { bytes: buf[o..o + l].to_vec() });
+                                }
+                            }
+                        }
+                    }
                 }
                 let reader = prim.reader(|b| buffers.get(b.index()).copied().filter(|s| !s.is_empty()));
                 let Some(pos_iter) = reader.read_positions() else { continue };
@@ -395,7 +483,7 @@ pub fn load_glb(path: &Path) -> Result<MeshData, String> {
     if needs_normals {
         compute_normals(&mut vertices, &indices);
     }
-    Ok(finish(vertices, indices, false))
+    Ok((finish(vertices, indices, false), texture))
 }
 
 /// Keeps triangle winding consistent across mirrored nodes. The rasterizer runs without

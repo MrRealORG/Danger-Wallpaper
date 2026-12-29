@@ -1,0 +1,5 @@
+Moon colour and elevation: NASA Scientific Visualization Studio, CGI Moon Kit
+  (LRO LROC WAC colour mosaic, LOLA elevation), https://svs.gsfc.nasa.gov/4720 . NASA imagery.
+Earth, Mars, Jupiter, Saturn (+ rings), Venus, Neptune: Solar System Scope textures,
+  https://www.solarsystemscope.com/textures/ , licensed CC BY 4.0 (via Wikimedia Commons).
+  Resized / recompressed for this app.

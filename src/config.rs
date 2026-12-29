@@ -1,6 +1,6 @@
 //! Settings file: `blood-wallpaper.ini` beside the exe. Plain `key = value` lines, `#` comments.
-//! Created with defaults on first run; rewritten when you change something from the tray.
-//! Edit it, then pick "Reload" in the tray to apply. No parsing crates: a few dozen lines.
+//! Created with defaults on first run; rewritten by the Settings window, the tray and drags.
+//! Saving it in any editor applies it instantly. No parsing crates: a few dozen lines.
 
 use crate::textures::Material;
 use std::path::{Path, PathBuf};
@@ -29,6 +29,24 @@ pub struct Settings {
     pub rim_color: Option<[f32; 3]>,
     pub bg_top: Option<[f32; 3]>,
     pub bg_bottom: Option<[f32; 3]>,
+    /// 3D clock in the landscape / ocean scenes.
+    pub clock: bool,
+    pub clock_seconds: bool,
+    pub clock_24h: bool,
+    pub shooting_stars: bool,
+    pub clouds: bool,
+    pub aurora: bool,
+    /// Where you dragged the moon / clock, per scene (azimuth, elevation in degrees).
+    pub moon_mountains: Option<crate::vista::AzEl>,
+    pub moon_ocean: Option<crate::vista::AzEl>,
+    pub clock_mountains: Option<crate::vista::AzEl>,
+    pub clock_ocean: Option<crate::vista::AzEl>,
+    /// Planets & Moon scene: which body and how big (fraction of the primary monitor's height;
+    /// above 1 is a true close-up that overflows the screen).
+    pub body: crate::space::Body,
+    pub body_size: f32,
+    /// Moon lighting: None = tonight's real phase, else a fixed phase angle (radians).
+    pub moon_phase: Option<f32>,
 }
 
 impl Default for Settings {
@@ -48,7 +66,35 @@ impl Default for Settings {
             rim_color: None,
             bg_top: None,
             bg_bottom: None,
+            clock: true,
+            clock_seconds: false,
+            clock_24h: true,
+            shooting_stars: true,
+            clouds: true,
+            aurora: false,
+            moon_mountains: None,
+            moon_ocean: None,
+            clock_mountains: None,
+            clock_ocean: None,
+            body: crate::space::Body::Moon,
+            body_size: 0.85,
+            moon_phase: None,
         }
+    }
+}
+
+fn parse_bool(v: &str, default: bool) -> bool {
+    match v.trim().to_ascii_lowercase().as_str() {
+        "1" | "true" | "yes" | "on" => true,
+        "0" | "false" | "no" | "off" => false,
+        _ => default,
+    }
+}
+
+fn azel_str(a: &Option<crate::vista::AzEl>) -> String {
+    match a {
+        Some(a) => format!("{:.2}, {:.2}", a.az, a.el),
+        None => String::new(),
     }
 }
 
@@ -115,7 +161,62 @@ fn path_str(p: &Option<PathBuf>) -> String {
     }
 }
 
+pub const PHASES: [(&str, Option<f32>); 5] = [
+    ("real", None),
+    ("full", Some(std::f32::consts::PI)),
+    ("gibbous", Some(2.3)),
+    ("half", Some(std::f32::consts::FRAC_PI_2)),
+    ("crescent", Some(0.85)),
+];
+
+fn parse_phase(v: &str) -> Option<f32> {
+    let v = v.trim().to_ascii_lowercase();
+    PHASES.iter().find(|p| p.0 == v).and_then(|p| p.1)
+}
+
+fn phase_str(p: Option<f32>) -> &'static str {
+    PHASES
+        .iter()
+        .find(|x| match (x.1, p) {
+            (None, None) => true,
+            (Some(a), Some(b)) => (a - b).abs() < 1e-3,
+            _ => false,
+        })
+        .map(|x| x.0)
+        .unwrap_or("real")
+}
+
+fn onoff(b: bool) -> &'static str {
+    if b {
+        "on"
+    } else {
+        "off"
+    }
+}
+
 impl Settings {
+    /// Saved moon / clock spots for a vista scene.
+    pub fn spots(&self, mode: crate::scene::Mode) -> (Option<crate::vista::AzEl>, Option<crate::vista::AzEl>) {
+        match mode {
+            crate::scene::Mode::Ocean => (self.moon_ocean, self.clock_ocean),
+            _ => (self.moon_mountains, self.clock_mountains),
+        }
+    }
+
+    pub fn set_spots(&mut self, mode: crate::scene::Mode, moon: Option<crate::vista::AzEl>, clock: Option<crate::vista::AzEl>) {
+        match mode {
+            crate::scene::Mode::Ocean => {
+                self.moon_ocean = moon;
+                self.clock_ocean = clock;
+            }
+            crate::scene::Mode::Landscape => {
+                self.moon_mountains = moon;
+                self.clock_mountains = clock;
+            }
+            crate::scene::Mode::Object | crate::scene::Mode::Space => {}
+        }
+    }
+
     /// Load the file, creating it with defaults when missing.
     pub fn load_or_create() -> Self {
         let path = settings_path();
@@ -155,6 +256,19 @@ impl Settings {
                 "rim_color" => s.rim_color = parse_color(v),
                 "bg_top" => s.bg_top = parse_color(v),
                 "bg_bottom" => s.bg_bottom = parse_color(v),
+                "clock" => s.clock = parse_bool(v, s.clock),
+                "clock_seconds" => s.clock_seconds = parse_bool(v, s.clock_seconds),
+                "clock_24h" => s.clock_24h = parse_bool(v, s.clock_24h),
+                "shooting_stars" => s.shooting_stars = parse_bool(v, s.shooting_stars),
+                "clouds" => s.clouds = parse_bool(v, s.clouds),
+                "aurora" => s.aurora = parse_bool(v, s.aurora),
+                "moon_mountains" => s.moon_mountains = crate::vista::AzEl::parse(v),
+                "moon_ocean" => s.moon_ocean = crate::vista::AzEl::parse(v),
+                "clock_mountains" => s.clock_mountains = crate::vista::AzEl::parse(v),
+                "clock_ocean" => s.clock_ocean = crate::vista::AzEl::parse(v),
+                "body" | "planet" => s.body = crate::space::Body::from_name(v).unwrap_or(s.body),
+                "body_size" => s.body_size = v.parse().map(|f: f32| f.clamp(0.25, 2.5)).unwrap_or(s.body_size),
+                "moon_phase" => s.moon_phase = parse_phase(v),
                 _ => {}
             }
         }
@@ -166,11 +280,17 @@ impl Settings {
 
     pub fn save(&self) {
         let text = format!(
-            "# Blood Wallpaper settings. Edit, then choose Reload in the tray.\n\
+            "# Blood Wallpaper settings. Tray > Settings is the easy way; saving this file applies it instantly.\n\
              # Paths may be absolute or relative to this file. Leave a value empty for the default.\n\
              \n\
-             # landscape (mountains + moon) | ocean (moonlit sea) | object (floating object or your .glb)\n\
+             # landscape (mountains + moon) | ocean (moonlit sea) | space (planets & moon close-up) | object (your .glb)\n\
              scene = {}\n\
+             # space scene: moon | earth | mars | jupiter | saturn | venus | neptune\n\
+             body = {}\n\
+             # space scene size: fraction of screen height (0.85 fills it; 1.5 = huge close-up)\n\
+             body_size = {}\n\
+             # moon lighting: real (tonight's phase) | full | half | crescent | gibbous\n\
+             moon_phase = {}\n\
              # auto (follows your clock: dawn, day, sunset, night) | night | dawn | day | dusk\n\
              sky = {}\n\
              # .glb model for scene = object (empty = model.glb beside the exe, else the torus knot)\n\
@@ -194,8 +314,25 @@ impl Settings {
              # colours as #RRGGBB (empty = material default)\n\
              rim_color = {}\n\
              bg_top = {}\n\
-             bg_bottom = {}\n",
+             bg_bottom = {}\n\
+             \n\
+             # landscape / ocean extras (on / off)\n\
+             clock = {}\n\
+             clock_seconds = {}\n\
+             clock_24h = {}\n\
+             shooting_stars = {}\n\
+             clouds = {}\n\
+             aurora = {}\n\
+             \n\
+             # where you dragged things: azimuth, elevation in degrees (empty = default spot)\n\
+             moon_mountains = {}\n\
+             moon_ocean = {}\n\
+             clock_mountains = {}\n\
+             clock_ocean = {}\n",
             self.scene.name(),
+            self.body.name(),
+            self.body_size,
+            phase_str(self.moon_phase),
             self.sky.name(),
             path_str(&self.model),
             self.material.name(),
@@ -209,6 +346,16 @@ impl Settings {
             color_str(&self.rim_color),
             color_str(&self.bg_top),
             color_str(&self.bg_bottom),
+            onoff(self.clock),
+            onoff(self.clock_seconds),
+            onoff(self.clock_24h),
+            onoff(self.shooting_stars),
+            onoff(self.clouds),
+            onoff(self.aurora),
+            azel_str(&self.moon_mountains),
+            azel_str(&self.moon_ocean),
+            azel_str(&self.clock_mountains),
+            azel_str(&self.clock_ocean),
         );
         if let Err(e) = std::fs::write(settings_path(), text) {
             crate::log(&format!("could not write settings: {e}"));
