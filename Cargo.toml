@@ -1,6 +1,6 @@
 [package]
 name = "blood-wallpaper"
-version = "0.6.0"
+version = "0.7.0"
 edition = "2021"
 description = "Ultra-light native Windows 10/11 3D live wallpaper (Rust host + Blood math core)"
 build = "build.rs"
@@ -16,11 +16,16 @@ blood_core = []
 winresource = "0.1"
 
 [dependencies]
+fontdue = { version = "0.9", default-features = false, features = ["std"] }
+png = "0.17"
 gltf = { version = "1.4", default-features = false, features = ["utils"] }
 
 [dependencies.windows]
 version = "0.58"
 features = [
+    "Foundation", "Storage", "System_UserProfile", "Win32_System_WinRT",
+    "Win32_Graphics_DirectComposition", "Win32_Graphics_Direct2D_Common", "Foundation_Numerics",
+    "Win32_System_Shutdown",
     "Win32_Foundation",
     "Win32_Graphics_Direct3D",
     "Win32_Graphics_Direct3D11",

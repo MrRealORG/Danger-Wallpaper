@@ -70,13 +70,15 @@ pub enum Mode {
     Ocean,
     /// Planets & Moon close-up (real texture maps); camera parallax from the landscape core.
     Space,
+    Alpenglow,
 }
 
 impl Mode {
-    pub const ALL: [Mode; 4] = [Mode::Landscape, Mode::Ocean, Mode::Space, Mode::Object];
+    pub const ALL: [Mode; 5] = [Mode::Alpenglow, Mode::Landscape, Mode::Ocean, Mode::Space, Mode::Object];
 
     pub fn name(self) -> &'static str {
         match self {
+            Mode::Alpenglow => "alpenglow",
             Mode::Landscape => "landscape",
             Mode::Ocean => "ocean",
             Mode::Space => "space",
@@ -86,6 +88,7 @@ impl Mode {
 
     pub fn from_name(s: &str) -> Option<Mode> {
         match s.trim().to_ascii_lowercase().as_str() {
+            "alpenglow" => Some(Mode::Alpenglow),
             "landscape" | "mountains" => Some(Mode::Landscape),
             "ocean" | "sea" => Some(Mode::Ocean),
             "space" | "planets" | "planet" | "moon" => Some(Mode::Space),
@@ -111,7 +114,7 @@ pub fn step(mode: Mode, input: &FrameInput, state: &mut SceneState, out: &mut Fr
     unsafe {
         match mode {
             Mode::Object => blood_step_scene(input, state, out),
-            Mode::Landscape | Mode::Ocean | Mode::Space => blood_step_landscape(input, state, out),
+            Mode::Landscape | Mode::Ocean | Mode::Space | Mode::Alpenglow => blood_step_landscape(input, state, out),
         }
     }
 }

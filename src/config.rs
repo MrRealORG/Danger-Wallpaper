@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug)]
 pub struct Settings {
-    /// `landscape` (moonlit mountains) or `object` (floating hero object / your .glb).
+    /// Selected wallpaper.
     pub scene: crate::scene::Mode,
     /// Sky for landscape / ocean: follow the local clock, or pin one time of day.
     pub sky: crate::sky::SkyMode,
@@ -29,7 +29,11 @@ pub struct Settings {
     pub rim_color: Option<[f32; 3]>,
     pub bg_top: Option<[f32; 3]>,
     pub bg_bottom: Option<[f32; 3]>,
-    /// 3D clock in the landscape / ocean scenes.
+    /// Clock and Windows unlock transition.
+    pub clock_style: crate::clock::Style,
+    pub clock_date: bool,
+    pub clock_size: f32,
+    pub unlock_animation: bool,
     pub clock: bool,
     pub clock_seconds: bool,
     pub clock_24h: bool,
@@ -52,7 +56,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            scene: crate::scene::Mode::Landscape,
+            scene: crate::scene::Mode::Alpenglow,
             sky: crate::sky::SkyMode::Auto,
             model: None,
             material: Material::Ceramic,
@@ -67,6 +71,10 @@ impl Default for Settings {
             bg_top: None,
             bg_bottom: None,
             clock: true,
+            clock_style: crate::clock::Style::Glass,
+            clock_date: true,
+            clock_size: 1.0,
+            unlock_animation: true,
             clock_seconds: false,
             clock_24h: true,
             shooting_stars: true,
@@ -99,10 +107,7 @@ fn azel_str(a: &Option<crate::vista::AzEl>) -> String {
 }
 
 pub fn exe_dir() -> PathBuf {
-    std::env::current_exe()
-        .ok()
-        .and_then(|e| e.parent().map(Path::to_path_buf))
-        .unwrap_or_else(|| PathBuf::from("."))
+    std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf)).unwrap_or_else(|| PathBuf::from("."))
 }
 
 pub fn settings_path() -> PathBuf {
@@ -213,7 +218,7 @@ impl Settings {
                 self.moon_mountains = moon;
                 self.clock_mountains = clock;
             }
-            crate::scene::Mode::Object | crate::scene::Mode::Space => {}
+            crate::scene::Mode::Object | crate::scene::Mode::Space | crate::scene::Mode::Alpenglow => {}
         }
     }
 
@@ -256,6 +261,10 @@ impl Settings {
                 "rim_color" => s.rim_color = parse_color(v),
                 "bg_top" => s.bg_top = parse_color(v),
                 "bg_bottom" => s.bg_bottom = parse_color(v),
+                "clock_style" => s.clock_style = crate::clock::Style::parse(v),
+                "clock_date" => s.clock_date = parse_bool(v, s.clock_date),
+                "clock_size" => s.clock_size = v.parse::<f32>().ok().filter(|x| x.is_finite()).unwrap_or(1.0).clamp(0.65, 1.15),
+                "unlock_animation" => s.unlock_animation = parse_bool(v, s.unlock_animation),
                 "clock" => s.clock = parse_bool(v, s.clock),
                 "clock_seconds" => s.clock_seconds = parse_bool(v, s.clock_seconds),
                 "clock_24h" => s.clock_24h = parse_bool(v, s.clock_24h),
@@ -278,12 +287,12 @@ impl Settings {
         s
     }
 
-    pub fn save(&self) {
-        let text = format!(
+    fn serialize(&self) -> String {
+        format!(
             "# Blood Wallpaper settings. Tray > Settings is the easy way; saving this file applies it instantly.\n\
              # Paths may be absolute or relative to this file. Leave a value empty for the default.\n\
              \n\
-             # landscape (mountains + moon) | ocean (moonlit sea) | space (planets & moon close-up) | object (your .glb)\n\
+             # alpenglow | landscape (mountains + moon) | ocean (moonlit sea) | space (planets & moon close-up) | object (your .glb)\n\
              scene = {}\n\
              # space scene: moon | earth | mars | jupiter | saturn | venus | neptune\n\
              body = {}\n\
@@ -316,7 +325,11 @@ impl Settings {
              bg_top = {}\n\
              bg_bottom = {}\n\
              \n\
-             # landscape / ocean extras (on / off)\n\
+             # Clock style: glass | pearl | digital (3D in mountains and ocean)\n\
+             clock_style = {}\n\
+             clock_date = {}\n\
+             clock_size = {}\n\
+             unlock_animation = {}\n\
              clock = {}\n\
              clock_seconds = {}\n\
              clock_24h = {}\n\
@@ -346,6 +359,10 @@ impl Settings {
             color_str(&self.rim_color),
             color_str(&self.bg_top),
             color_str(&self.bg_bottom),
+            self.clock_style.name(),
+            onoff(self.clock_date),
+            self.clock_size,
+            onoff(self.unlock_animation),
             onoff(self.clock),
             onoff(self.clock_seconds),
             onoff(self.clock_24h),
@@ -356,8 +373,11 @@ impl Settings {
             azel_str(&self.moon_ocean),
             azel_str(&self.clock_mountains),
             azel_str(&self.clock_ocean),
-        );
-        if let Err(e) = std::fs::write(settings_path(), text) {
+        )
+    }
+
+    pub fn save(&self) {
+        if let Err(e) = std::fs::write(settings_path(), self.serialize()) {
             crate::log(&format!("could not write settings: {e}"));
         }
     }
@@ -383,4 +403,26 @@ fn text_value(text: &str, key: &str) -> Option<String> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn upgrade_and_round_trip() {
+        let old = Settings::parse("scene = ocean\nclock = off\nactive_fps = 83");
+        assert_eq!(old.scene, crate::scene::Mode::Ocean);
+        assert!(!old.clock);
+        assert_eq!(old.active_fps, 83.);
+        for style in crate::clock::Style::ALL {
+            let settings =
+                Settings { clock_style: style, clock_date: false, clock_size: 0.72, unlock_animation: false, ..Settings::default() };
+            let saved = Settings::parse(&settings.serialize());
+            assert_eq!(saved.clock_style, style);
+            assert_eq!(saved.scene, crate::scene::Mode::Alpenglow);
+            assert!(!saved.clock_date && !saved.unlock_animation);
+            assert_eq!(saved.clock_size, 0.72);
+        }
+        assert_eq!(Settings::parse("clock_size = NaN").clock_size, 1.);
+    }
 }

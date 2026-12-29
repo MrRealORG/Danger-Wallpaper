@@ -11,6 +11,8 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use std::sync::atomic::{AtomicIsize, Ordering};
 
 pub const WM_TRAY: u32 = WM_APP + 1;
+pub const CMD_PREVIEW: usize = 1006;
+pub const CMD_LOCK: usize = 1007;
 pub const CMD_RELOAD: usize = 1001;
 pub const CMD_EXIT: usize = 1002;
 pub const CMD_AUTOSTART: usize = 1003;
@@ -175,11 +177,14 @@ pub fn show_menu(hwnd: HWND, st: &MenuState) -> usize {
             return 0;
         };
         let radio = MENU_ITEM_FLAGS(MFT_RADIOCHECK.0);
-        let scene_names = [w!("Moonlit Mountains"), w!("Moonlit Ocean"), w!("Planets && Moon"), w!("Floating Object / Model")];
+        let scene_names = [w!("Alpenglow"), w!("Moonlit Mountains"), w!("Moonlit Ocean"), w!("Planets && Moon"), w!("Floating Object / Model")];
         for (i, m) in crate::scene::Mode::ALL.iter().enumerate() {
             let _ = AppendMenuW(scenes, check(*m == st.scene) | radio, CMD_SCENE + i, scene_names[i]);
         }
 
+        let _ = AppendMenuW(menu, MF_STRING, CMD_PREVIEW, w!("Preview unlock animation"));
+        let _ = AppendMenuW(menu, MF_STRING, CMD_LOCK, w!("Lock Windows now"));
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         let _ = AppendMenuW(menu, MF_STRING, CMD_RELOAD, w!("Reload Model && Settings"));
         let _ = AppendMenuW(menu, MF_POPUP, scenes.0 as usize, w!("Scene"));
         let _ = AppendMenuW(menu, MF_POPUP, materials.0 as usize, w!("Material"));

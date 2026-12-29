@@ -15,6 +15,8 @@
 
 mod autostart;
 mod config;
+mod clock;
+mod lock_screen;
 mod desktop;
 mod imaging;
 mod mesh;
@@ -79,6 +81,7 @@ static SKY_TICK: AtomicBool = AtomicBool::new(false);
 static ON_BATTERY: AtomicBool = AtomicBool::new(false);
 static mut WM_TASKBAR_CREATED: u32 = 0;
 
+const WM_OPEN_SETTINGS: u32 = WM_APP + 2;
 const TIMER_OCCLUSION: usize = 1;
 const TIMER_DEBOUNCE: usize = 2;
 const OCCLUSION_POLL_MS: u32 = 1500;
@@ -101,6 +104,10 @@ pub fn log(msg: &str) {
 
 unsafe extern "system" fn control_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
+        WM_OPEN_SETTINGS => {
+            OPEN_SETTINGS.store(true, Ordering::Relaxed);
+            LRESULT(0)
+        }
         tray::WM_TRAY => {
             let ev = (lp.0 & 0xFFFF) as u32;
             if ev == WM_LBUTTONDBLCLK {
@@ -120,6 +127,8 @@ unsafe extern "system" fn control_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
                         MANUAL_RELOAD.store(true, Ordering::Relaxed);
                         RELOAD.store(true, Ordering::Relaxed);
                     }
+                    tray::CMD_LOCK => lock_screen::lock_now(),
+                    tray::CMD_PREVIEW => lock_screen::OPEN.store(true, Ordering::Relaxed),
                     tray::CMD_EXIT => QUIT.store(true, Ordering::Relaxed),
                     tray::CMD_AUTOSTART => TOGGLE_AUTOSTART.store(true, Ordering::Relaxed),
                     tray::CMD_SETTINGS => OPEN_SETTINGS.store(true, Ordering::Relaxed),
@@ -157,7 +166,11 @@ unsafe extern "system" fn control_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
         WM_WTSSESSION_CHANGE => {
             match wp.0 as u32 {
                 WTS_SESSION_LOCK => SESSION_LOCKED.store(true, Ordering::Relaxed),
-                WTS_SESSION_UNLOCK => SESSION_LOCKED.store(false, Ordering::Relaxed),
+                WTS_SESSION_UNLOCK => {
+                    SESSION_LOCKED.store(false, Ordering::Relaxed);
+                    lock_screen::UNLOCKED.store(true, Ordering::Relaxed);
+                    SKY_TICK.store(true, Ordering::Relaxed);
+                }
                 _ => {}
             }
             OCCLUSION_DIRTY.store(true, Ordering::Relaxed);
@@ -293,6 +306,7 @@ type ModelTexture = Option<std::sync::Arc<mesh::GlbTexture>>;
 /// Geometry for the current settings: landscape, ocean, a planet, the user's .glb, or the knot.
 fn build_mesh(s: &Settings) -> (Option<PathBuf>, mesh::MeshData, ModelTexture) {
     match s.scene {
+        Mode::Alpenglow => (None, mesh::backdrop(), None),
         Mode::Landscape => {
             let m = mesh::landscape();
             log(&format!("landscape ready ({} triangles)", m.mesh_index_count / 3));
@@ -379,7 +393,7 @@ fn vista_state(s: &Settings, it: &vista::Interact) -> renderer::Vista {
         moon: it.moon_world(s.scene),
         clock: [c[0], c[1], c[2], l.clock_height],
         clock_time: [h, st.wMinute as f32, st.wSecond as f32, on(s.clock_seconds)],
-        fx: [on(s.shooting_stars), on(s.clouds), on(s.aurora), on(s.clock)],
+        fx: [on(s.shooting_stars), on(s.clouds), on(s.aurora), on(s.clock && s.clock_style == clock::Style::Digital)],
     }
 }
 
@@ -465,7 +479,7 @@ fn register_class(name: PCWSTR, proc_: WNDPROC) -> windows::core::Result<()> {
     }
 }
 
-fn create_surface_window() -> windows::core::Result<HWND> {
+fn create_surface_window(parent: Option<HWND>) -> windows::core::Result<HWND> {
     unsafe {
         let hinst = GetModuleHandleW(None)?;
         let vs = desktop::virtual_screen();
@@ -473,12 +487,12 @@ fn create_surface_window() -> windows::core::Result<HWND> {
             WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
             w!("BloodWallpaperSurface"),
             w!("Blood Wallpaper"),
-            WS_POPUP,
+            if parent.is_some() { WS_CHILD | WS_CLIPSIBLINGS | WS_CLIPCHILDREN } else { WS_POPUP },
             vs.left,
             vs.top,
             vs.right - vs.left,
             vs.bottom - vs.top,
-            None,
+            parent.unwrap_or_default(),
             None,
             hinst,
             None,
@@ -489,14 +503,20 @@ fn create_surface_window() -> windows::core::Result<HWND> {
 /// Create the surface window, hook it into the desktop, and build the renderer.
 fn build_surface(look: &Look, msaa: u32, mesh: &mesh::MeshData) -> Option<(HWND, desktop::DesktopHost, Renderer)> {
     let host = desktop::locate()?;
-    let hwnd = create_surface_window().ok()?;
-    if let Err(e) = desktop::attach(hwnd, &host) {
-        log(&format!("desktop attach failed: {e}"));
-        unsafe {
-            let _ = DestroyWindow(hwnd);
+    // If the shell rejects reparenting, ask Windows to create the surface
+    // directly in the wallpaper host. Never leave a failed popup over the desktop.
+    let attach = |parent| {
+        let hwnd = create_surface_window(parent).ok()?;
+        match desktop::attach(hwnd, &host) {
+            Ok(()) => Some(hwnd),
+            Err(e) => {
+                log(&format!("desktop attach failed: {e}"));
+                unsafe { let _ = DestroyWindow(hwnd); }
+                None
+            }
         }
-        return None;
-    }
+    };
+    let hwnd = attach(None).or_else(|| attach(Some(host.parent)))?;
     match Renderer::new(hwnd, framing(), look, msaa, mesh) {
         Ok(r) => {
             log(&format!(
@@ -527,6 +547,11 @@ fn main() {
     // Single instance.
     let _instance = unsafe { CreateMutexW(None, true, w!("Local\\BloodWallpaper.SingleInstance")) };
     if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+        unsafe {
+            if let Ok(control) = FindWindowW(w!("BloodWallpaperControl"), w!("Blood Wallpaper Control")) {
+                let _ = PostMessageW(control, WM_OPEN_SETTINGS, WPARAM(0), LPARAM(0));
+            }
+        }
         return;
     }
 
@@ -546,12 +571,14 @@ fn run() -> windows::core::Result<()> {
         // WIC (custom images) needs COM on this thread.
         let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED);
     }
+    OPEN_SETTINGS.store(!config::settings_path().exists(), Ordering::Relaxed);
     let mut settings = effective_settings(&args);
     mirror_menu_state(&settings);
     AUTOSTART_ON.store(autostart::is_enabled(), Ordering::Relaxed);
     refresh_battery();
 
     register_class(w!("BloodWallpaperControl"), Some(control_proc))?;
+    register_class(w!("BloodPreview"), Some(lock_screen::proc))?;
     register_class(w!("BloodWallpaperSurface"), Some(surface_proc))?;
     unsafe {
         WM_TASKBAR_CREATED = RegisterWindowMessageW(w!("TaskbarCreated"));
@@ -645,6 +672,8 @@ fn run() -> windows::core::Result<()> {
     let (m0, c0) = settings.spots(settings.scene);
     let mut interact = vista::Interact::new(settings.scene, m0, c0);
     let mut manual_reload = false;
+    let mut transition = lock_screen::Transition::default();
+    let mut allow_motion = lock_screen::motion_allowed();
 
     'main: loop {
         // ---- drain the message queue
@@ -693,6 +722,8 @@ fn run() -> windows::core::Result<()> {
         // ---- display layout changed
         if DISPLAY_CHANGED.swap(false, Ordering::Relaxed) {
             fr = framing();
+            renderer.preview = None;
+            allow_motion = lock_screen::motion_allowed();
             let _ = desktop::reposition(surface, &host);
             if let Err(e) = renderer.resize(fr) {
                 log(&format!("resize failed: {e}"));
@@ -721,10 +752,13 @@ fn run() -> windows::core::Result<()> {
             let old = settings.clone();
             settings = effective_settings(&args);
             settings_stamp = file_stamp(&settings_file);
+            settings_ui::refresh();
             mirror_menu_state(&settings);
             AUTOSTART_ON.store(autostart::is_enabled(), Ordering::Relaxed);
-            tray::set_icon_material(settings.material);
-            tray::refresh(control);
+            if settings.material != old.material {
+                tray::set_icon_material(settings.material);
+                tray::refresh(control);
+            }
             // Geometry only when it actually changed (toggles and colours apply instantly).
             let new_geometry = settings.scene != old.scene
                 || settings.model != old.model
@@ -778,6 +812,7 @@ fn run() -> windows::core::Result<()> {
             saved.matcap = None;
             saved.save();
             settings_stamp = file_stamp(&settings_file);
+            settings_ui::refresh();
             mirror_menu_state(&settings);
             tray::set_icon_material(settings.material);
             tray::refresh(control);
@@ -799,6 +834,7 @@ fn run() -> windows::core::Result<()> {
                 saved.scene = want;
                 saved.save();
                 settings_stamp = file_stamp(&settings_file);
+                settings_ui::refresh();
                 mirror_menu_state(&settings);
                 let built = build_mesh(&settings);
                 model_path = built.0.or(model_path);
@@ -860,7 +896,12 @@ fn run() -> windows::core::Result<()> {
             }
         }
 
-        if hidden {
+        // Bypass desktop occlusion for a requested preview or one readback, never
+        // for a locked session or sleeping display. A preview is not a security boundary.
+        let unavailable = SESSION_LOCKED.load(Ordering::Relaxed) || DISPLAY_OFF.load(Ordering::Relaxed);
+        let motion = transition.update(now_s, &mut renderer, settings.unlock_animation && allow_motion, unavailable);
+        let capture = lock_screen::CAPTURE.load(Ordering::Relaxed) && renderer.preview.is_none();
+        if unavailable || (hidden && renderer.preview.is_none() && !capture && !settings_ui::pending()) {
             // 0% CPU / GPU: block until any message (WinEvent, timer, tray, broadcast) or a
             // settings-file write.
             unsafe {
@@ -907,7 +948,7 @@ fn run() -> windows::core::Result<()> {
 
         let mut pt = POINT::default();
         let have_cursor = unsafe { GetCursorPos(&mut pt) }.is_ok();
-        let over_desktop = have_cursor && desktop::is_desktop_window(unsafe { WindowFromPoint(pt) }, &host, surface);
+        let over_desktop = renderer.preview.is_none() && have_cursor && desktop::is_desktop_window(unsafe { WindowFromPoint(pt) }, &host, surface);
         if have_cursor && (pt.x != last_cursor.x || pt.y != last_cursor.y) {
             last_cursor = pt;
             if over_desktop {
@@ -931,6 +972,9 @@ fn run() -> windows::core::Result<()> {
         uniforms._pad[0] = f * f * (3.0 - 2.0 * f); // smoothstep fade-in
         uniforms._pad[1] = (scene_time % 3600.0) as f32; // wall time for sky FX
 
+        if capture || renderer.preview.is_some() {
+            uniforms._pad[0] = 1.0;
+        }
         // ---- click and drag: moon / clock in the vistas, spin for the object
         let lbutton = {
             use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
@@ -946,7 +990,7 @@ fn run() -> windows::core::Result<()> {
             over_desktop,
             &renderer.projection(),
             cells,
-            settings.clock,
+            settings.clock && settings.clock_style == clock::Style::Digital,
             dt as f32,
         );
         if step.busy {
@@ -967,13 +1011,21 @@ fn run() -> windows::core::Result<()> {
                 }
             }
             _ => {
-                if let Err(e) = renderer.set_vista(&vista_state(&settings, &interact)) {
+                let mut v = vista_state(&settings, &interact);
+                if capture || renderer.preview.is_some() {
+                    v.fx[3] = 0.;
+                }
+                if v.fx[3] == 0. { v.clock_time = [0.; 4]; }
+                if let Err(e) = renderer.set_vista(&v) {
                     log(&format!("vista update failed: {e}"));
                 }
             }
         }
 
-        if let Err(e) = renderer.render(&uniforms) {
+        if capture { lock_screen::CAPTURE.store(false, Ordering::Relaxed); }
+        let motion = if capture { lock_screen::Motion::default() } else { motion };
+        if let Err(e) = renderer.display(&settings, motion, capture)
+            .and_then(|_| renderer.render(&uniforms, motion, capture)) {
             log(&format!("device lost ({e}); rebuilding"));
             drop(renderer);
             match Renderer::new(surface, fr, &look, settings.msaa, &mesh) {
@@ -986,7 +1038,7 @@ fn run() -> windows::core::Result<()> {
         }
 
         // ---- adaptive FPS: 60 while the cursor moves over the desktop, ease to 30 when idle
-        let active = now_s - last_move < ACTIVE_HOLD_S;
+        let active = transition.animating(now_s) || now_s - last_move < ACTIVE_HOLD_S;
         let (mut fps_active, mut fps_idle) = (settings.active_fps, settings.idle_fps);
         if ON_BATTERY.load(Ordering::Relaxed) {
             fps_active = fps_active.min(BATTERY_ACTIVE_FPS);

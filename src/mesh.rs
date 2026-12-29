@@ -73,6 +73,13 @@ fn normalize(a: [f32; 3]) -> [f32; 3] {
 
 // ----------------------------------------------------------------------------- procedural
 
+/// One full-screen triangle for the photographic scene.
+pub fn backdrop() -> MeshData {
+    let vertices = [[-1.0, -1.0, 0.0], [3.0, -1.0, 0.0], [-1.0, 3.0, 0.0]]
+        .map(|pos| Vertex { pos, normal: [0.0; 3], uv: [0.0; 2] }).to_vec();
+    MeshData { vertices, indices: vec![0, 1, 2], mesh_index_count: 0 }
+}
+
 /// (2,3) torus knot tube: ~14.4k triangles, smooth analytic normals, seamless UVs.
 pub fn torus_knot() -> MeshData {
     const SEG: usize = 240; // along the curve

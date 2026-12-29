@@ -1,17 +1,39 @@
-# Blood Wallpaper — Phase 6
+# Blood Wallpaper 0.7
 
 Ultra-light native 3D live wallpaper for Windows 10/11. Rust host (Win32 + Direct3D 11) and a
 pure-math scene core written in Blood, joined by a flat C ABI.
 
-## Run it
+## Clock and lock screen
+
+Extract the Windows x64 ZIP to a writable folder and run **blood-wallpaper.exe**.
+Settings opens on first launch. Double-click the tray icon or launch the app again to reopen it. Older installations keep
+their selected wallpaper. Choose **Alpenglow** for the new mountain depth effect.
+
+- Choose **Glass** or **Pearl** and adjust the size, date, seconds and 12/24-hour time.
+  On Alpenglow the peak passes in front of the digits. **Digital 3D** keeps the
+  draggable seven-segment clock on Mountains and Ocean. Other scenes use Glass instead.
+- **Preview unlock** opens an interactive full-screen preview of the live wallpaper.
+  Click anywhere or press a key to dismiss it. This preview does not lock the computer.
+- **Set lock screen picture** sends a clock-free still of the primary monitor's wallpaper
+  to Windows. The app reads its own render target only. No desktop icons, apps or
+  notifications are captured. Repeat after changing scenes to update the picture.
+  If Windows declines the request, choose Picture and browse to
+  `%LOCALAPPDATA%\Blood Wallpaper\Lock screen.png` in Windows lock screen settings.
+- **Lock Windows now** in the tray menu or **Win + L** starts the real Windows lock.
+  Windows owns the secure desktop, clock and sign-in prompts. When Windows reports
+  a successful unlock, the wallpaper eases back into place behind your open windows.
+  To disable motion, turn off **Animate wallpaper after sign-in** or Windows animation
+  effects. The previous system picture can be restored in Windows Personalization.
+
+## Build and run
 
 ```powershell
-cargo run --release                                  # procedural torus knot, ceramic
+cargo run --release                                  # Alpenglow on a fresh install
 cargo run --release -- --material chrome             # ceramic | chrome | glass | gold
 cargo run --release -- C:\models\statue.glb --material gold
 ```
 
-Drop a `model.glb` beside the exe (or in `assets/`) and pick **Reload** from the tray.
+Select the Floating Object scene for model and material options. Drop a `model.glb` beside the exe (or in `assets/`) and pick **Reload** from the tray.
 
 ## Phase 6: real planets and the real Moon
 
@@ -65,7 +87,7 @@ and a drag only starts when you press on the bare desktop over the moon, clock o
 
 ## Phase 3: Moonlit Mountains
 
-`scene = landscape` (the new default) renders ridged mountain ranges with snow on the high
+`scene = landscape` renders ridged mountain ranges with snow on the high
 ridges, layered atmospheric fog, a cratered gibbous moon with a soft halo, and twinkling stars.
 Still one draw call: terrain (~100k triangles), moon and sky share one buffer and one shader.
 
@@ -92,11 +114,15 @@ Tray menu: **Reload Model & Settings · Scene ▸ (Mountains / Ocean / Object) �
 
 | Key | Default | What it does |
 |---|---|---|
-| `scene` | `landscape` | `landscape` (mountains), `ocean` (sea), `space` (planets & moon) or `object` |
+| `scene` | `alpenglow` | `alpenglow` (photographic depth scene), `landscape` (mountains), `ocean` (sea), `space` (planets & moon) or `object` |
 | `body` | `moon` | space scene: moon, earth, mars, jupiter, saturn, venus, neptune |
 | `body_size` | `0.85` | space scene size (fraction of screen height; above 1 overflows) |
 | `moon_phase` | `real` | real (tonight), full, gibbous, half, crescent |
-| `clock`, `clock_seconds`, `clock_24h` | on, off, on | 3D clock in the vistas |
+| `clock`, `clock_seconds`, `clock_24h` | on, off, on | Desktop clock, seconds and time format |
+| `clock_style` | glass | glass, pearl, digital |
+| `clock_date` | on | Date above the Glass or Pearl clock |
+| `clock_size` | 1.0 | Glass or Pearl scale, 0.65 to 1.15 |
+| `unlock_animation` | on | Animate the return from a Windows lock or preview |
 | `shooting_stars`, `clouds`, `aurora` | on, on, off | sky effects |
 | `moon_mountains`, `clock_ocean`, ... | empty | where you dragged them (azimuth, elevation) |
 | `sky` | `auto` | `auto` (follows your clock), `night`, `dawn`, `day`, `dusk` |
@@ -167,6 +193,10 @@ shaders/wallpaper.hlsl       the only shader: VS + PS, compiled at startup (vs_4
 src/main.rs                  windows, message loop, pacing, pause logic
 src/scene.rs                 FFI types + identical Rust fallback
 src/renderer.rs              D3D11 device, swap chain, one draw call
+src/clock.rs                 cached clock and date masks
+src/lock_screen.rs           native lock request, picture export, preview and reveal
+assets/fonts/                Manrope (Latin subset, weight 760) and SIL OFL 1.1
+assets/alpenglow.png         original AI-generated mountain wallpaper
 src/desktop.rs               0x052C WorkerW hook (Win10 + Win11 24H2 layouts)
 src/occlusion.rs             per-monitor coverage + fullscreen-app detection
 src/mesh.rs                  .glb loader, torus knot, procedural mountains, ocean, moon
@@ -183,13 +213,25 @@ src/imaging.rs               WIC image loading (custom MatCap / normal map)
 src/autostart.rs             Start with Windows (HKCU Run key)
 ```
 
-## How it stays near 1% CPU
+## Verification
+
+Run `cargo test --release --locked` on Windows. For the optional Direct3D smoke
+test on an interactive desktop, run `cargo test --release render_clock -- --ignored`.
+Set `WALLPAPER_FRAMES` to an existing directory to save the test renders.
+The smoke test does not lock the machine or modify personalization settings.
+
+## Rendering and power
+
+- Alpenglow uses a single triangle with no depth buffer or MSAA target. The clock
+  mask uploads on time or date changes, once per minute by default. The Settings
+  thumbnail is a snapshot refreshed on edits. Preview composition resources are
+  released when the preview closes.
 
 - **One draw call per frame**, background included: a full-screen triangle sits at the end of
   the index buffer, routed to the far plane by the vertex shader, early-Z rejected under the mesh.
   No colour clear (the background writes every pixel), no post-processing.
 - **Baked lighting:** MatCap studio probe + tangent-free normal map + one-line Fresnel rim.
-- **0% when hidden:** maximized/fullscreen coverage on every monitor, fullscreen D3D apps,
+- **Rendering pauses when hidden.** maximized/fullscreen coverage on every monitor, fullscreen D3D apps,
   presentation mode, locked session, or display off → the thread blocks in `WaitMessage`.
   Re-checks are event-driven (WinEvent foreground/minimize/move, out-of-context, no mouse
   hook) plus a 1.5 s safety timer, debounced to 120 ms.

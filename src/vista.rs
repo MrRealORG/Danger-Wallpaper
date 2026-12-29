@@ -191,7 +191,7 @@ impl Interact {
             1.0 - (cursor.1 - proj.surface.top as f32) / sh * 2.0,
         );
 
-        if pressed && over_desktop {
+        if pressed && over_desktop && mode != Mode::Alpenglow {
             self.grab = if matches!(mode, Mode::Object | Mode::Space) {
                 Grab::Spin
             } else if self.hits_moon(mode, ndc, proj) {

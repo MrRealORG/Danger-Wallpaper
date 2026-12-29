@@ -4,6 +4,7 @@ use crate::config::Settings;
 use crate::mesh::{MeshData, Vertex};
 use crate::scene::FrameUniforms;
 use crate::textures::{self, Material};
+use crate::{clock, lock_screen};
 use std::path::PathBuf;
 use windows::core::{s, Interface, PCSTR};
 use windows::Win32::Foundation::{HMODULE, HWND, RECT};
@@ -133,6 +134,13 @@ pub struct Renderer {
     vb: Option<ID3D11Buffer>,
     ib: Option<ID3D11Buffer>,
     cb_frame: ID3D11Buffer,
+    cb_display: ID3D11Buffer,
+    last_display: Option<[f32; 8]>,
+    clock_tex: ID3D11Texture2D,
+    clock_view: ID3D11ShaderResourceView,
+    face: clock::Face,
+    stamp: Option<clock::Stamp>,
+    pub preview: Option<lock_screen::Preview>,
     cb_camera: ID3D11Buffer,
     // Kept alive for the pipeline's lifetime (bound once).
     _vs: ID3D11VertexShader,
@@ -153,6 +161,7 @@ pub struct Renderer {
     height: u32,
     flip_model: bool,
     msaa: u32,
+    msaa_request: u32,
     look: Look,
     framing: Framing,
     vista: Vista,
@@ -178,9 +187,7 @@ fn compile(entry: PCSTR, target: PCSTR) -> windows::core::Result<ID3DBlob> {
     };
     if let Err(e) = hr {
         if let Some(err) = errors {
-            let msg = unsafe {
-                std::slice::from_raw_parts(err.GetBufferPointer() as *const u8, err.GetBufferSize())
-            };
+            let msg = unsafe { std::slice::from_raw_parts(err.GetBufferPointer() as *const u8, err.GetBufferSize()) };
             crate::log(&format!("shader compile error: {}", String::from_utf8_lossy(msg)));
         }
         return Err(e);
@@ -258,7 +265,7 @@ fn create_swapchain(device: &ID3D11Device, hwnd: HWND, w: u32, h: u32) -> window
 impl Renderer {
     pub fn new(hwnd: HWND, framing: Framing, look: &Look, msaa_request: u32, mesh: &MeshData) -> windows::core::Result<Self> {
         let (device, ctx) = create_device()?;
-        let msaa = pick_msaa(&device, msaa_request);
+        let msaa = if look.scene == crate::scene::Mode::Alpenglow { 1 } else { pick_msaa(&device, msaa_request) };
         let w = (framing.surface.right - framing.surface.left).max(1) as u32;
         let h = (framing.surface.bottom - framing.surface.top).max(1) as u32;
         let (swap, flip_model) = create_swapchain(&device, hwnd, w, h)?;
@@ -349,7 +356,7 @@ impl Renderer {
                     FillMode: D3D11_FILL_SOLID,
                     CullMode: D3D11_CULL_NONE,
                     DepthClipEnable: true.into(),
-                    MultisampleEnable: (msaa > 1).into(),
+                    MultisampleEnable: true.into(),
                     ..Default::default()
                 },
                 Some(&mut raster),
@@ -375,7 +382,36 @@ impl Renderer {
             device.CreateBlendState(&bd, Some(&mut blend))?;
             let blend = blend.ok_or(windows::Win32::Foundation::E_FAIL)?;
 
+            let cb_display = Self::dynamic_cb(&device, 32)?;
+            let mut clock_tex = None;
+            device.CreateTexture2D(
+                &D3D11_TEXTURE2D_DESC {
+                    Width: clock::WIDTH as u32,
+                    Height: clock::HEIGHT as u32,
+                    MipLevels: 4,
+                    ArraySize: 1,
+                    Format: DXGI_FORMAT_R8_UNORM,
+                    SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                    BindFlags: (D3D11_BIND_SHADER_RESOURCE.0 | D3D11_BIND_RENDER_TARGET.0) as u32,
+                    MiscFlags: D3D11_RESOURCE_MISC_GENERATE_MIPS.0 as u32,
+                    ..Default::default()
+                },
+                None,
+                Some(&mut clock_tex),
+            )?;
+            let clock_tex = clock_tex.ok_or(windows::Win32::Foundation::E_FAIL)?;
+            let mut view = None;
+            device.CreateShaderResourceView(&clock_tex, None, Some(&mut view))?;
+            ctx.PSSetShaderResources(4, Some(core::slice::from_ref(&view)));
+            let clock_view = view.ok_or(windows::Win32::Foundation::E_FAIL)?;
             let mut r = Self {
+                cb_display,
+                last_display: None,
+                clock_tex,
+                clock_view,
+                face: clock::Face::new(),
+                stamp: None,
+                preview: None,
                 device,
                 ctx,
                 swap,
@@ -404,11 +440,12 @@ impl Renderer {
                 height: h,
                 flip_model,
                 msaa,
+                msaa_request,
                 look: look.clone(),
                 framing,
                 vista: Vista::default(),
             };
-            r.create_targets()?;
+            r.create_targets(look.scene)?;
             r.upload_mesh(mesh)?;
             r.bind_pipeline();
             r.write_camera()?;
@@ -453,9 +490,25 @@ impl Renderer {
 
     /// Swap material / textures / colours / size without touching the device or swap chain.
     pub fn set_look(&mut self, look: &Look) -> windows::core::Result<()> {
-        let (matcap, normal) = make_textures(&self.device, &self.ctx, look)?;
-        self.matcap = matcap;
-        self.normal = normal;
+        // Clock-only changes must not regenerate the procedural textures.
+        if (look.scene == crate::scene::Mode::Alpenglow) != (self.look.scene == crate::scene::Mode::Alpenglow)
+            || look.material != self.look.material
+            || look.matcap != self.look.matcap
+            || look.normal_map != self.look.normal_map
+            || look.matcap.is_some()
+            || look.normal_map.is_some()
+        {
+            let (matcap, normal) = make_textures(&self.device, &self.ctx, look)?;
+            self.matcap = matcap;
+            self.normal = normal;
+        }
+        if look.scene != self.look.scene {
+            let count = if look.scene == crate::scene::Mode::Alpenglow { 1 } else { pick_msaa(&self.device, self.msaa_request) };
+            if count != self.msaa || (look.scene == crate::scene::Mode::Alpenglow) != self.dsv.is_none() {
+                self.msaa = count;
+                self.create_targets(look.scene)?;
+            }
+        }
         // Planet maps are big: decode only when the body / source actually changes.
         let key = albedo_key(look);
         if key != self.albedo_key {
@@ -576,7 +629,7 @@ impl Renderer {
         }
     }
 
-    fn create_targets(&mut self) -> windows::core::Result<()> {
+    fn create_targets(&mut self, scene: crate::scene::Mode) -> windows::core::Result<()> {
         unsafe {
             let back: ID3D11Texture2D = self.swap.GetBuffer(0)?;
             let samples = DXGI_SAMPLE_DESC { Count: self.msaa, Quality: 0 };
@@ -610,27 +663,32 @@ impl Renderer {
             self.rtv = rtv;
             self.back = Some(back);
 
-            let mut depth_tex = None;
-            self.device.CreateTexture2D(
-                &D3D11_TEXTURE2D_DESC {
-                    Width: self.width,
-                    Height: self.height,
-                    MipLevels: 1,
-                    ArraySize: 1,
-                    Format: DXGI_FORMAT_D24_UNORM_S8_UINT,
-                    SampleDesc: samples,
-                    Usage: D3D11_USAGE_DEFAULT,
-                    BindFlags: D3D11_BIND_DEPTH_STENCIL.0 as u32,
-                    CPUAccessFlags: 0,
-                    MiscFlags: 0,
-                },
-                None,
-                Some(&mut depth_tex),
-            )?;
-            let depth_tex = depth_tex.ok_or(windows::Win32::Foundation::E_FAIL)?;
-            let mut dsv = None;
-            self.device.CreateDepthStencilView(&depth_tex, None, Some(&mut dsv))?;
-            self.dsv = dsv;
+            // A single photo triangle has no depth competition.
+            if scene == crate::scene::Mode::Alpenglow {
+                self.dsv = None;
+            } else {
+                let mut depth_tex = None;
+                self.device.CreateTexture2D(
+                    &D3D11_TEXTURE2D_DESC {
+                        Width: self.width,
+                        Height: self.height,
+                        MipLevels: 1,
+                        ArraySize: 1,
+                        Format: DXGI_FORMAT_D24_UNORM_S8_UINT,
+                        SampleDesc: samples,
+                        Usage: D3D11_USAGE_DEFAULT,
+                        BindFlags: D3D11_BIND_DEPTH_STENCIL.0 as u32,
+                        CPUAccessFlags: 0,
+                        MiscFlags: 0,
+                    },
+                    None,
+                    Some(&mut depth_tex),
+                )?;
+                let depth_tex = depth_tex.ok_or(windows::Win32::Foundation::E_FAIL)?;
+                let mut dsv = None;
+                self.device.CreateDepthStencilView(&depth_tex, None, Some(&mut dsv))?;
+                self.dsv = dsv;
+            }
 
             let vp = D3D11_VIEWPORT {
                 TopLeftX: 0.0,
@@ -652,7 +710,7 @@ impl Renderer {
             c.IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
             c.VSSetShader(&self._vs, None);
             c.PSSetShader(&self._ps, None);
-            let cbs = [Some(self.cb_frame.clone()), Some(self.cb_camera.clone())];
+            let cbs = [Some(self.cb_frame.clone()), Some(self.cb_camera.clone()), Some(self.cb_display.clone())];
             c.VSSetConstantBuffers(0, Some(&cbs));
             c.PSSetConstantBuffers(0, Some(&cbs));
             c.PSSetSamplers(0, Some(&self._samplers));
@@ -746,12 +804,7 @@ impl Renderer {
                 let oy = 1.0 - (pcy / sh) * 2.0;
 
                 // Row-vector LH: view = translate(0,0,dist); view_proj = V * P.
-                let view_proj = [
-                    xs, 0.0, 0.0, 0.0,
-                    0.0, ys, 0.0, 0.0,
-                    ox, oy, q, 1.0,
-                    ox * dist, oy * dist, q * dist - zn * q, dist,
-                ];
+                let view_proj = [xs, 0.0, 0.0, 0.0, 0.0, ys, 0.0, 0.0, ox, oy, q, 1.0, ox * dist, oy * dist, q * dist - zn * q, dist];
                 let (rim, nstr, top, bottom) = self.look.material.palette();
                 let info = self.look.body.info();
                 let ring = info.ring.unwrap_or((0.0, 0.0));
@@ -786,18 +839,13 @@ impl Renderer {
                     atmo: [info.atmo[0], info.atmo[1], info.atmo[2], if space { info.atmo_strength } else { 0.0 }],
                 }
             }
-            crate::scene::Mode::Landscape | crate::scene::Mode::Ocean => {
+            crate::scene::Mode::Landscape | crate::scene::Mode::Ocean | crate::scene::Mode::Alpenglow => {
                 let ocean = self.look.scene == crate::scene::Mode::Ocean;
                 let sky = self.look.sky;
                 let (xs, ys, oy) = vista_proj(aspect);
                 let (zn, zf) = (0.5f32, 420.0f32);
                 let q = zf / (zf - zn);
-                let view_proj = [
-                    xs, 0.0, 0.0, 0.0,
-                    0.0, ys, 0.0, 0.0,
-                    0.0, oy, q, 1.0,
-                    0.0, 0.0, -zn * q, 0.0,
-                ];
+                let view_proj = [xs, 0.0, 0.0, 0.0, 0.0, ys, 0.0, 0.0, 0.0, oy, q, 1.0, 0.0, 0.0, -zn * q, 0.0];
                 let nstr = self.look.normal_strength.unwrap_or(if ocean { 0.22 } else { 0.35 });
                 let (mode, far, eye_h, mp, mr) = if ocean {
                     (2.0, crate::mesh::OCEAN_FAR, crate::mesh::OCEAN_EYE_HEIGHT, crate::mesh::OCEAN_MOON_POS, crate::mesh::OCEAN_MOON_RADIUS)
@@ -811,7 +859,12 @@ impl Renderer {
                     bg_bottom: rgba(self.look.bg_bottom.unwrap_or(sky.horizon)),
                     rim_color: with_a(self.look.rim_color.unwrap_or(sky.light), nstr),
                     screen: [sw, sh, 1.0 / sw, 1.0 / sh],
-                    scene: [mode, crate::mesh::MOON_UV_TAG * 0.5, far, eye_h],
+                    scene: [
+                        if self.look.scene == crate::scene::Mode::Alpenglow { 4.0 } else { mode },
+                        crate::mesh::MOON_UV_TAG * 0.5,
+                        far,
+                        eye_h,
+                    ],
                     moon: [self.vista.moon[0], self.vista.moon[1], self.vista.moon[2], mr],
                     // Today's real lunar phase (or the one pinned in Settings).
                     sun_dir: [self.look.sun_dir[0], self.look.sun_dir[1], self.look.sun_dir[2], 0.0],
@@ -856,15 +909,57 @@ impl Renderer {
             }
             self.width = w;
             self.height = h;
-            self.create_targets()?;
+            self.create_targets(self.look.scene)?;
         }
         self.write_camera()
     }
 
-    /// Render and present one frame. Returns Err on device loss (caller rebuilds the renderer).
-    /// No heap allocation happens here.
-    #[inline]
-    pub fn render(&self, uniforms: &FrameUniforms) -> windows::core::Result<()> {
+    pub fn start_preview(&mut self) -> windows::core::Result<()> {
+        self.preview = Some(lock_screen::Preview::new(&self.device, self.framing.surface)?);
+        Ok(())
+    }
+
+    /// Upload just the clock mask when its contents change. Motion stays on the GPU.
+    pub fn display(&mut self, s: &Settings, motion: lock_screen::Motion, capture: bool) -> windows::core::Result<()> {
+        let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+        let stamp = clock::Stamp::new(t, s);
+        let digital = s.scene.is_vista() && s.clock_style == clock::Style::Digital;
+        let visible = !capture && ((s.clock && !digital) || self.preview.is_some());
+        if visible && self.stamp != Some(stamp) {
+            let data = self.face.rasterize(stamp);
+            unsafe {
+                self.ctx.UpdateSubresource(&self.clock_tex, 0, None, data.as_ptr().cast(), clock::WIDTH as u32, 0);
+                self.ctx.GenerateMips(&self.clock_view);
+            }
+            self.stamp = Some(stamp);
+        }
+        let style = if !visible {
+            0.0
+        } else if s.clock_style == clock::Style::Pearl {
+            2.0
+        } else {
+            1.0
+        };
+        let p = self.framing.primary;
+        let surface = self.framing.surface;
+        let display = [
+            (p.left - surface.left) as f32,
+            (p.top - surface.top) as f32,
+            (p.right - p.left) as f32,
+            (p.bottom - p.top) as f32,
+            style,
+            s.clock_size,
+            motion.lift,
+            motion.button,
+        ];
+        if self.last_display != Some(display) {
+            self.write_cb(&self.cb_display, &display)?;
+            self.last_display = Some(display);
+        }
+        Ok(())
+    }
+
+    fn draw(&self, uniforms: &FrameUniforms) -> windows::core::Result<()> {
         self.write_cb(&self.cb_frame, uniforms)?;
         unsafe {
             let c = &self.ctx;
@@ -877,6 +972,43 @@ impl Renderer {
             c.DrawIndexed(self.index_count, 0, 0);
             if let (Some(back), Some(ms)) = (&self.back, &self.msaa_target) {
                 c.ResolveSubresource(back, 0, ms, 0, DXGI_FORMAT_B8G8R8A8_UNORM);
+            }
+        }
+        Ok(())
+    }
+
+    /// Render and present one frame. Returns Err on device loss (caller rebuilds the renderer).
+    /// Only an explicit readback allocates CPU image storage.
+    #[inline]
+    pub fn render(&mut self, uniforms: &FrameUniforms, motion: lock_screen::Motion, capture: bool) -> windows::core::Result<()> {
+        let thumbnail = crate::settings_ui::pending() && !capture && self.preview.is_none();
+        let mut frame = *uniforms;
+        if thumbnail {
+            frame._pad[0] = 1.;
+        }
+        self.draw(&frame)?;
+        unsafe {
+            let c = &self.ctx;
+            if let Some(back) = &self.back {
+                if capture {
+                    // Never present this clock-free frame. Read our own primary viewport only.
+                    let result = lock_screen::read_frame(&self.device, c, back, self.framing);
+                    lock_screen::apply(result);
+                    return Ok(());
+                }
+                if let Some(preview) = &mut self.preview {
+                    if let Err(e) = preview.present(c, back, motion.opacity) {
+                        crate::log(&format!("preview failed: {e}"));
+                        self.preview = None;
+                    }
+                    return Ok(());
+                }
+                if thumbnail {
+                    crate::settings_ui::thumbnail(lock_screen::read_frame(&self.device, c, back, self.framing)?);
+                    if uniforms._pad[0] < 1. {
+                        self.draw(uniforms)?;
+                    }
+                }
             }
             let hr = self.swap.Present(0, DXGI_PRESENT(0));
             if hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET {
@@ -907,6 +1039,7 @@ fn pick_msaa(device: &ID3D11Device, request: u32) -> u32 {
 
 fn albedo_key(look: &Look) -> String {
     match look.scene {
+        crate::scene::Mode::Alpenglow => "alpenglow".into(),
         crate::scene::Mode::Space => format!("body:{}", look.body.name()),
         crate::scene::Mode::Landscape | crate::scene::Mode::Ocean => "moon:1024".into(),
         crate::scene::Mode::Object => match &look.model_texture {
@@ -926,6 +1059,10 @@ fn make_albedo(
     let black = || Renderer::texture_rect(device, 1, 1, &[vec![0u8, 0, 0, 0]]);
     let upload = |img: &crate::imaging::Image| Renderer::texture_with_gpu_mips(device, ctx, img.width, img.height, &img.rgba);
     let body = match look.scene {
+        crate::scene::Mode::Alpenglow => {
+            let img = crate::imaging::alpenglow()?;
+            return Ok((Renderer::texture_rect(device, img.width, img.height, &[img.rgba])?, black()?));
+        }
         crate::scene::Mode::Space => Some((look.body, 2048)),
         crate::scene::Mode::Landscape | crate::scene::Mode::Ocean => Some((crate::space::Body::Moon, 1024)),
         crate::scene::Mode::Object => None,
@@ -959,6 +1096,10 @@ fn make_textures(
     ctx: &ID3D11DeviceContext,
     look: &Look,
 ) -> windows::core::Result<(ID3D11ShaderResourceView, ID3D11ShaderResourceView)> {
+    if look.scene == crate::scene::Mode::Alpenglow {
+        let empty = Renderer::texture_rect(device, 1, 1, &[vec![0; 4]])?;
+        return Ok((empty.clone(), empty));
+    }
     let matcap = match look.matcap.as_deref().map(crate::imaging::load) {
         Some(Ok(img)) => {
             crate::log(&format!("custom MatCap {}x{}", img.width, img.height));
@@ -1000,4 +1141,80 @@ fn with_a(c: [f32; 3], a: f32) -> [f32; 4] {
 fn flip_discard_occluded(hr: windows::core::HRESULT) -> bool {
     // DXGI_STATUS_OCCLUDED
     hr == windows::core::HRESULT(0x087A_0001)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::System::Com::*;
+    use windows::Win32::UI::WindowsAndMessaging::DestroyWindow;
+
+    #[test]
+    fn compile_shaders() {
+        compile(s!("vs_main"), s!("vs_4_0")).unwrap();
+        compile(s!("ps_main"), s!("ps_4_0")).unwrap();
+    }
+
+    /// Needs an interactive Windows display. Set WALLPAPER_FRAMES to save snapshots.
+    #[test]
+    #[ignore]
+    fn render_clock() -> windows::core::Result<()> {
+        unsafe {
+            CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
+        }
+        crate::register_class(windows::core::w!("BloodWallpaperSurface"), Some(crate::surface_proc))?;
+        let window = crate::create_surface_window(None)?;
+        let mut settings = Settings::default();
+        let frame = |w, h| {
+            let primary = RECT { left: 0, top: 0, right: w, bottom: h };
+            Framing { primary, surface: primary }
+        };
+        let mut renderer = Renderer::new(window, frame(1600, 900), &Look::from_settings(&settings), 4, &crate::mesh::backdrop())?;
+        assert_eq!(renderer.msaa(), 1);
+        let mut u = FrameUniforms::default();
+        u._pad[0] = 1.;
+        for (name, w, h, preview) in
+            [("desktop", 1600, 900, false), ("preview", 1600, 900, true), ("portrait", 720, 1280, true), ("wide", 1920, 800, false)]
+        {
+            renderer.resize(frame(w, h))?;
+            settings.clock_seconds = name == "wide";
+            let motion = if preview { lock_screen::Motion::reveal(0., true) } else { lock_screen::Motion::default() };
+            renderer.display(&settings, motion, false)?;
+            renderer.draw(&u)?;
+            let shot =
+                unsafe { lock_screen::read_frame(&renderer.device, &renderer.ctx, renderer.back.as_ref().unwrap(), renderer.framing)? };
+            assert!(shot.pixels.chunks_exact(4).any(|p| p[0] > 215 && p[1] > 215 && p[2] > 215));
+            if let Some(folder) = std::env::var_os("WALLPAPER_FRAMES") {
+                shot.save(&PathBuf::from(folder).join(format!("{name}.png"))).unwrap();
+            }
+        }
+        renderer.resize(frame(960, 540))?;
+        for mode in crate::scene::Mode::ALL.into_iter().skip(1).chain([crate::scene::Mode::Alpenglow]) {
+            settings.scene = mode;
+            let (_, mesh, _) = crate::build_mesh(&settings);
+            renderer.upload_mesh(&mesh)?;
+            renderer.set_look(&Look::from_settings(&settings))?;
+            assert_eq!(renderer.dsv.is_some(), mode != crate::scene::Mode::Alpenglow);
+            assert_eq!(renderer.msaa(), if renderer.dsv.is_some() { pick_msaa(&renderer.device, 4) } else { 1 });
+            let interact = crate::vista::Interact::new(mode, None, None);
+            renderer.set_vista(&crate::vista_state(&settings, &interact))?;
+            let mut frames = Vec::new();
+            for capture in [false, true] {
+                renderer.display(&settings, lock_screen::Motion::default(), capture)?;
+                renderer.draw(&u)?;
+                frames.push(unsafe {
+                    lock_screen::read_frame(&renderer.device, &renderer.ctx, renderer.back.as_ref().unwrap(), renderer.framing)?
+                });
+            }
+            let changes = frames[0].pixels.chunks_exact(4).zip(frames[1].pixels.chunks_exact(4)).filter(|(a, b)| a != b).count();
+            assert!(changes > 1000, "{mode:?} clock missing");
+            assert_eq!(&frames[0].pixels[960 * 400 * 4..], &frames[1].pixels[960 * 400 * 4..]);
+        }
+        drop(renderer);
+        unsafe {
+            DestroyWindow(window)?;
+            CoUninitialize();
+        }
+        Ok(())
+    }
 }

@@ -87,3 +87,22 @@ impl EncodeWideNul for std::ffi::OsStr {
         self.encode_wide().chain(std::iter::once(0)).collect()
     }
 }
+
+/// The clear sky shares a nearly uniform colour across each scanline. Trace down
+/// each column to its first ridge and pack foreground coverage into the alpha map.
+/// Only the top half intersects the face. Mip generation filters the edge with the photo.
+pub fn alpenglow() -> windows::core::Result<Image> {
+    let mut img = load_bytes(include_bytes!("../assets/alpenglow.png"), 4096)
+        .map_err(|e| windows::core::Error::new(windows::Win32::Foundation::E_FAIL, e))?;
+    let w = img.width as usize;
+    let mut mountain = vec![false; w];
+    for (y, row) in img.rgba.chunks_exact_mut(w*4).enumerate() {
+        let sky = [row[0], row[1], row[2]];
+        for (x, pixel) in row.chunks_exact_mut(4).enumerate() {
+            let contrast = (0..3).map(|i| sky[i].abs_diff(pixel[i])).max().unwrap_or(0);
+            mountain[x] |= y*2 >= img.height as usize || contrast > 49;
+            pixel[3] = if mountain[x] {255} else {contrast.saturating_sub(21).saturating_mul(9)};
+        }
+    }
+    Ok(img)
+}

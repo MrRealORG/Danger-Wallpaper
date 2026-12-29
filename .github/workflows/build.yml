@@ -16,14 +16,16 @@ jobs:
         with:
           targets: x86_64-pc-windows-msvc
       - uses: Swatinem/rust-cache@v2
+      - name: Test clock, motion and shader compilation
+        run: cargo test --release --locked
       - name: Build (Rust fallback core)
-        run: cargo build --release --locked || cargo build --release
+        run: cargo build --release --locked
       - name: Package
         shell: pwsh
         run: |
           New-Item -ItemType Directory dist | Out-Null
           Copy-Item target/release/blood-wallpaper.exe dist/
-          Copy-Item README.md dist/
+          Copy-Item README.md, assets/fonts/OFL.txt, assets/space/CREDITS.txt dist/
           Compress-Archive -Path dist/* -DestinationPath blood-wallpaper-windows-x64.zip
       - uses: actions/upload-artifact@v4
         with:

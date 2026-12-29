@@ -125,7 +125,14 @@ pub fn attach(hwnd: HWND, host: &DesktopHost) -> windows::core::Result<()> {
             SetLayeredWindowAttributes(hwnd, windows::Win32::Foundation::COLORREF(0), 255, LWA_ALPHA)?;
         }
 
-        SetParent(hwnd, host.parent)?;
+        if GetAncestor(hwnd, GA_PARENT) != host.parent {
+            // SetParent returns the *previous* parent, which may be null.
+            if let Err(error) = SetParent(hwnd, host.parent) {
+                if GetAncestor(hwnd, GA_PARENT) != host.parent {
+                    return Err(error);
+                }
+            }
+        }
         reposition(hwnd, host)
     }
 }

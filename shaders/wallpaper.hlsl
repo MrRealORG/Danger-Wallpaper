@@ -46,6 +46,11 @@ cbuffer Camera : register(b1)                 // 304 bytes, written on change on
     float4 atmo;           // rgb atmosphere colour, a = strength
 };
 
+cbuffer Display : register(b2) {
+    float4 primary; // monitor offset and dimensions in physical pixels
+    float4 display; // style (0 hidden, 1 glass, 2 pearl), size, lift, preview action
+};
+Texture2D face_tex : register(t4);
 Texture2D    matcap_tex : register(t0);
 Texture2D    normal_tex : register(t1);
 Texture2D    albedo_tex : register(t2);   // surface colour, A = relief / clouds
@@ -163,6 +168,7 @@ VSOut vs_main(VSIn v)
 
     float4 world = mul(float4(p, 1.0), model);
     o.pos  = mul(world, view_proj);
+    o.pos.xy *= 1.0 + 0.055 * display.z;
     o.wpos = world.xyz;
     o.wnrm = mul(nrm, (float3x3)model);
     o.uv   = v.uv;
@@ -230,7 +236,7 @@ float4 shade_clock(float2 uv, float3 wpos, float2 duv1, float2 duv2)
     int cell = (int)min(floor(x), cells - 1.0);
     float2 p = float2((x - cell) * CELL_W, q.y);
 
-    int hh = (int)clock_time.x, mm = (int)clock_time.y, ss = (int)clock_time.z;
+    uint hh = (uint)clock_time.x, mm = (uint)clock_time.y, ss = (uint)clock_time.z;
     int digits[8] = { hh / 10, hh % 10, -1, mm / 10, mm % 10, -1, ss / 10, ss % 10 };
     int ch = digits[cell];
     float d;
@@ -530,6 +536,78 @@ float3 shade_terrain(float3 wpos, float2 uv, float3 N, float3 Ngeo, float3 e)
     return lerp(col, bg_bottom.rgb * 1.1, saturate(fog));
 }
 
+// One photographic layer with a precomputed skyline in its alpha channel.
+// Pin the peak's elevation even when cropping to an ultrawide display.
+float4 alpine(float2 uv)
+{
+    float aspect = screen.x / screen.y;
+    float2 crop = min(float2(1,1), float2(aspect / 1.777, 1.777 / aspect));
+    float2 focus = float2(0.5, 0.295);
+    float zoom = 0.964 - display.z * 0.064;
+    float2 travel = model._41_42 * float2(-0.006, 0.018);
+    float2 p = focus + ((uv-focus) * zoom + travel) * crop;
+    float4 layer = albedo_tex.SampleLevel(lin_clamp, p, 0);
+    // Let the lowest mist shimmer independently of the still rock.
+    float fog = smoothstep(0.73, 0.94, p.y);
+    if (fog > 0.0 && fx.y > 0.5) {
+        float2 flow = float2(sin(wall_time*0.11+p.y*9), cos(wall_time*0.14+p.x*17));
+        layer.rgb = albedo_tex.SampleLevel(lin_clamp, p+fog*flow*float2(0.008, 0.003), 0).rgb;
+    }
+    layer.rgb *= 0.79 + 0.21*smoothstep(0, 0.39, uv.y);
+    return layer;
+}
+
+float coverage(float2 p, float lod)
+{
+    return face_tex.SampleLevel(lin_clamp, p * float2(1.0/1536, 1.0/512), lod).r;
+}
+
+float3 typography(float3 col, float2 pixel, float foreground)
+{
+    float2 uv = (pixel - primary.xy) / primary.zw;
+    if (any(uv < 0) || any(uv > 1)) return col;
+    float aspect = primary.z / primary.w;
+    float lift = display.z;
+    float scale = min(0.000634*display.y, 0.000676*aspect) * (1.0+0.13*lift);
+    float2 pt = (uv - float2(0.5, 0.244 - 0.017*lift + 0.025*saturate(1.7-1.8*aspect))) * float2(aspect, 1) / scale + float2(768, 259);
+    if (pt.y > 0 && pt.y < 428 && abs(pt.x - 768) < 760 && foreground < 1) {
+        float lod = max(0, -log2(scale*primary.w));
+        float mask = coverage(pt, lod);
+        float shadow = coverage(pt - float2(0, 4), lod+1);
+        float3 ink = float3(1, 0.988, 0.985);
+        float density = 0.96;
+        if (pt.y > 95 && display.x < 1.5) {
+            // Raised glass edge with a cool upper rim and a soft rose reflection.
+            float edge = 1.0 - min(coverage(pt - float2(2, 3), lod), coverage(pt + float2(2, 3), lod));
+            float t = saturate((pt.y - 107) / 305);
+            ink = lerp(float3(0.94, 0.98, 1), float3(1, 0.87, 0.93), t);
+            ink = lerp(ink, 1.0, edge);
+            density = saturate(0.88 - 0.34*t + 0.42*edge);
+        }
+        col *= 1.0 - 0.12*shadow*(1.0-mask)*(1.0-foreground);
+        col = lerp(col, ink, mask*density*(1.0-foreground));
+    }
+
+    if (display.w > 0.001 && uv.y > 0.73) {
+        float2 p = (uv-float2(0.5, 0.895+0.03*(1.0-display.w))) * float2(aspect,1) * min(primary.w, 1080.0);
+        float2 r = p - float2(clamp(p.x, -51.0, 51.0),0);
+        float d = length(r) - 28;
+        float fill = 1-smoothstep(-0.75, 0.75, d);
+        float border = smoothstep(-1.8, -0.7, d);
+        float3 button = col*0.47 + float3(0.17, 0.195, 0.27) + border*0.25;
+        float2 q = (p-float2(13,0))*2.75 + float2(768,470);
+        float textMask = abs(q.y-470)<32 && abs(q.x-768)<90 ? coverage(q, 1.2) : 0;
+        // Small open padlock to the left of the action.
+        float2 k = p+float2(36,-3);
+        float lockBody = length(max(abs(k)-float2(5.5,3.3),0)) - 2.2;
+        float2 arc = k+float2(2,8);
+        float shackle = abs(length(float2(arc.x,min(arc.y,0)))-4.7)-1.15;
+        float mark = 1-smoothstep(-0.6,0.6,min(lockBody,max(shackle,arc.y-3.8)));
+        col = lerp(col, lerp(button, 1.0, max(mark,textMask)), display.w*fill);
+    }
+    return col;
+}
+
 float4 ps_main(VSOut i) : SV_Target
 {
     // Derivatives must be taken in uniform control flow.
@@ -543,10 +621,17 @@ float4 ps_main(VSOut i) : SV_Target
 
     float3 col;
     float alpha = 1.0;
+    float foreground = 0.0;
     [branch]
     if (i.kind > 0.5 && i.kind < 1.5)
     {
-        col = sky(i.pos.xy * screen.zw, i.moon_sc);
+        if (scene.x > 3.5) {
+            float4 layer = alpine(i.pos.xy * screen.zw);
+            col = layer.rgb;
+            foreground = layer.a;
+        } else {
+            col = sky(i.pos.xy * screen.zw, i.moon_sc);
+        }
     }
     else if (i.kind > 3.5)
     {
@@ -587,6 +672,9 @@ float4 ps_main(VSOut i) : SV_Target
             col = shade_ocean(i.wpos, N, e);
         else
             col = shade_terrain(i.wpos, i.uv, N, Ngeo, e);
+    }
+    if (display.x > 0) {
+        col = typography(col, i.pos.xy, foreground);
     }
     return float4(col * fade + dither, alpha);
 }
