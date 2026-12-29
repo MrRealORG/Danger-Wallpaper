@@ -35,4 +35,6 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: blood-wallpaper-windows-x64.zip
+          files: |
+            dist/blood-wallpaper.exe
+            blood-wallpaper-windows-x64.zip
