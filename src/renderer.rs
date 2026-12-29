@@ -782,7 +782,7 @@ impl Renderer {
         let aspect = sw / sh;
 
         let cam = match self.look.scene {
-            crate::scene::Mode::Object | crate::scene::Mode::Space => {
+            crate::scene::Mode::Object | crate::scene::Mode::Sculpture(_) | crate::scene::Mode::Space => {
                 let space = self.look.scene == crate::scene::Mode::Space;
                 // Object (unit sphere, diameter 2) fills `object_size` of the primary monitor's height;
                 // a planet fills `body_size` (above 1 it overflows the screen for a true close-up).
@@ -799,7 +799,9 @@ impl Renderer {
 
                 // Off-centre projection: centre the object on the primary monitor.
                 let pcx = (prim.left + prim.right) as f32 * 0.5 - surf.left as f32;
-                let pcy = (prim.top + prim.bottom) as f32 * 0.5 - surf.top as f32;
+                let sculpture = matches!(self.look.scene, crate::scene::Mode::Sculpture(_));
+                let pcy = (prim.top + prim.bottom) as f32 * 0.5 - surf.top as f32
+                    + if sculpture { ph * (0.49 - size * 0.5).clamp(0., 0.12) } else { 0. };
                 let ox = (pcx / sw) * 2.0 - 1.0;
                 let oy = 1.0 - (pcy / sh) * 2.0;
 
@@ -813,7 +815,20 @@ impl Renderer {
                     let glow = [info.atmo[0] * info.atmo_strength, info.atmo[1] * info.atmo_strength, info.atmo[2] * info.atmo_strength];
                     (if info.atmo_strength > 0.0 { glow } else { [0.55, 0.55, 0.6] }, [0.0, 0.0, 0.004], [0.006, 0.008, 0.016])
                 } else {
-                    (rim, top, bottom)
+                    if let crate::scene::Mode::Sculpture(shape) = self.look.scene {
+                        use crate::scene::Shape::*;
+                        let tint = match shape {
+                            Orbit => [0.38, 0.73, 1.],
+                            Bloom => [1., 0.35, 0.49],
+                            Gyre => [0.37, 0.98, 0.81],
+                            Pearls => [0.67, 0.51, 1.],
+                            Ripple => [1., 0.55, 0.23],
+                            Twist => [0.41, 0.44, 1.],
+                        };
+                        (tint, [0.019, 0.022, 0.061], tint.map(|v| v * 0.31))
+                    } else {
+                        (rim, top, bottom)
+                    }
                 };
                 let sd = self.look.sun_dir;
                 CameraCb {
@@ -834,7 +849,7 @@ impl Renderer {
                     body: if space {
                         [self.look.body.id(), info.bump, ring.0, ring.1]
                     } else {
-                        [if self.look.model_texture.is_some() { 1.0 } else { -1.0 }, 0.0, 0.0, 0.0]
+                        [if self.look.model_texture.is_some() { 1.0 } else { -1.0 }, if sculpture { 1.0 } else { 0.0 }, 0.0, 0.0]
                     },
                     atmo: [info.atmo[0], info.atmo[1], info.atmo[2], if space { info.atmo_strength } else { 0.0 }],
                 }
@@ -1042,7 +1057,7 @@ fn albedo_key(look: &Look) -> String {
         crate::scene::Mode::Alpenglow => "alpenglow".into(),
         crate::scene::Mode::Space => format!("body:{}", look.body.name()),
         crate::scene::Mode::Landscape | crate::scene::Mode::Ocean => "moon:1024".into(),
-        crate::scene::Mode::Object => match &look.model_texture {
+        crate::scene::Mode::Object | crate::scene::Mode::Sculpture(_) => match &look.model_texture {
             Some(t) => format!("glb:{:p}", std::sync::Arc::as_ptr(t)),
             None => "none".into(),
         },
@@ -1065,7 +1080,7 @@ fn make_albedo(
         }
         crate::scene::Mode::Space => Some((look.body, 2048)),
         crate::scene::Mode::Landscape | crate::scene::Mode::Ocean => Some((crate::space::Body::Moon, 1024)),
-        crate::scene::Mode::Object => None,
+        crate::scene::Mode::Object | crate::scene::Mode::Sculpture(_) => None,
     };
     if let Some((b, edge)) = body {
         match crate::space::textures(b, edge) {
@@ -1188,6 +1203,7 @@ mod tests {
                 shot.save(&PathBuf::from(folder).join(format!("{name}.png"))).unwrap();
             }
         }
+        settings.clock_seconds = false;
         renderer.resize(frame(960, 540))?;
         for mode in crate::scene::Mode::ALL.into_iter().skip(1).chain([crate::scene::Mode::Alpenglow]) {
             settings.scene = mode;
@@ -1205,6 +1221,11 @@ mod tests {
                 frames.push(unsafe {
                     lock_screen::read_frame(&renderer.device, &renderer.ctx, renderer.back.as_ref().unwrap(), renderer.framing)?
                 });
+            }
+            if let Some(folder) = std::env::var_os("WALLPAPER_FRAMES") {
+                let path = PathBuf::from(folder).join(format!("{}.png", mode.name()));
+                let frame = &frames[0];
+                lock_screen::Frame { width: frame.width, height: frame.height, pixels: frame.pixels.clone() }.save(&path).unwrap();
             }
             let changes = frames[0].pixels.chunks_exact(4).zip(frames[1].pixels.chunks_exact(4)).filter(|(a, b)| a != b).count();
             assert!(changes > 1000, "{mode:?} clock missing");

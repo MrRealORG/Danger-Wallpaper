@@ -1,19 +1,40 @@
-# Blood Wallpaper 0.7
+# Danger Wallpaper 0.8
 
 Ultra-light native 3D live wallpaper for Windows 10/11. Rust host (Win32 + Direct3D 11) and a
 pure-math scene core written in Blood, joined by a flat C ABI.
 
+[Download the Windows x64 EXE](https://github.com/MrRealORG/Danger-Wallpaper/releases/download/v0.8.0/blood-wallpaper.exe) · [Releases](https://github.com/MrRealORG/Danger-Wallpaper/releases)
+
+Exit any running copy from the tray before upgrading. Run **blood-wallpaper.exe**.
+Manual launches open Settings. **Start with Windows** runs quietly in the tray.
+When upgrading from an older startup entry, switch it off and on once to update its path.
+
+## New 3D scenes
+
+![Orbital rings, Lotus bloom, Triple helix, Pearl constellation, Ripple halo and Twisted ribbon](assets/sculptures.jpg)
+
+Select any of the six sculptures under **Wallpaper → Scene**. Drag on the bare desktop to spin it.
+Each one is a depth-tested triangle mesh. Try Chrome on Triple helix or Gold on Ripple halo.
+All components of a sculpture share one draw call. Geometry is generated when you change scenes.
+
 ## Clock and lock screen
 
-Extract the Windows x64 ZIP to a writable folder and run **blood-wallpaper.exe**.
-Settings opens on first launch. Double-click the tray icon or launch the app again to reopen it. Older installations keep
-their selected wallpaper. Choose **Alpenglow** for the new mountain depth effect.
+| Action | Shortcut |
+|---|---|
+| Open the live clock | Ctrl + Alt + L |
+| Enlarge the desktop clock | Ctrl + Alt + plus |
+| Shrink the desktop clock | Ctrl + Alt + minus |
+| Lock the PC securely | Win + L |
+
+The same actions are available from the tray if a shortcut is already in use. In the
+live clock, scroll the mouse wheel to resize. Settings offers 11 sizes from 40% to 165%.
+Narrow displays limit the maximum width to keep the time visible.
 
 - Choose **Glass** or **Pearl** and adjust the size, date, seconds and 12/24-hour time.
   On Alpenglow the peak passes in front of the digits. **Digital 3D** keeps the
   draggable seven-segment clock on Mountains and Ocean. Other scenes use Glass instead.
-- **Preview unlock** opens an interactive full-screen preview of the live wallpaper.
-  Click anywhere or press a key to dismiss it. This preview does not lock the computer.
+- **Open live clock** opens a full-screen view of the live wallpaper.
+  Click anywhere or press a key to dismiss it. This display does not lock the computer.
 - **Set lock screen picture** sends a clock-free still of the primary monitor's wallpaper
   to Windows. The app reads its own render target only. No desktop icons, apps or
   notifications are captured. Repeat after changing scenes to update the picture.
@@ -21,7 +42,7 @@ their selected wallpaper. Choose **Alpenglow** for the new mountain depth effect
   `%LOCALAPPDATA%\Blood Wallpaper\Lock screen.png` in Windows lock screen settings.
 - **Lock Windows now** in the tray menu or **Win + L** starts the real Windows lock.
   Windows owns the secure desktop, clock and sign-in prompts. When Windows reports
-  a successful unlock, the wallpaper eases back into place behind your open windows.
+  a successful unlock, the live scene eases away to reveal the desktop and open apps over 780 ms.
   To disable motion, turn off **Animate wallpaper after sign-in** or Windows animation
   effects. The previous system picture can be restored in Windows Personalization.
 
@@ -33,7 +54,7 @@ cargo run --release -- --material chrome             # ceramic | chrome | glass 
 cargo run --release -- C:\models\statue.glb --material gold
 ```
 
-Select the Floating Object scene for model and material options. Drop a `model.glb` beside the exe (or in `assets/`) and pick **Reload** from the tray.
+Select the Custom model / knot scene for model and material options. Drop a `model.glb` beside the exe (or in `assets/`) and pick **Reload** from the tray.
 
 ## Phase 6: real planets and the real Moon
 
@@ -110,18 +131,18 @@ Still one draw call: terrain (~100k triangles), moon and sky share one buffer an
 
 Tray menu: **Reload Model & Settings · Scene ▸ (Mountains / Ocean / Object) · Material ▸ · Pause · Start with Windows · Settings... · Exit** (double-click the tray icon for Settings)
 
-`blood-wallpaper.ini` is created beside the exe on first run. Edit it, then choose Reload:
+`blood-wallpaper.ini` is created beside the exe on first run. Read-only folders fall back to `%LOCALAPPDATA%\Blood Wallpaper`.
 
 | Key | Default | What it does |
 |---|---|---|
-| `scene` | `alpenglow` | `alpenglow` (photographic depth scene), `landscape` (mountains), `ocean` (sea), `space` (planets & moon) or `object` |
+| `scene` | `alpenglow` | `alpenglow` (photographic depth scene), `orbit`, `bloom`, `gyre`, `pearls`, `ripple`, `twist`, `landscape` (mountains), `ocean` (sea), `space` (planets & moon) or `object` |
 | `body` | `moon` | space scene: moon, earth, mars, jupiter, saturn, venus, neptune |
 | `body_size` | `0.85` | space scene size (fraction of screen height; above 1 overflows) |
 | `moon_phase` | `real` | real (tonight), full, gibbous, half, crescent |
 | `clock`, `clock_seconds`, `clock_24h` | on, off, on | Desktop clock, seconds and time format |
 | `clock_style` | glass | glass, pearl, digital |
 | `clock_date` | on | Date above the Glass or Pearl clock |
-| `clock_size` | 1.0 | Glass or Pearl scale, 0.65 to 1.15 |
+| `clock_size` | 1.0 | Clock scale, 0.4 to 1.65 |
 | `unlock_animation` | on | Animate the return from a Windows lock or preview |
 | `shooting_stars`, `clouds`, `aurora` | on, on, off | sky effects |
 | `moon_mountains`, `clock_ocean`, ... | empty | where you dragged them (azimuth, elevation) |

@@ -39,6 +39,9 @@ pub struct MeshData {
     pub mesh_index_count: u32,
 }
 
+#[path = "sculpture.rs"]
+pub mod sculpture;
+
 impl MeshData {
     pub fn total_index_count(&self) -> u32 {
         self.indices.len() as u32

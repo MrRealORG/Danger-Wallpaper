@@ -59,6 +59,30 @@ extern "C" {
     fn blood_step_landscape(input: *const FrameInput, state: *mut SceneState, out: *mut FrameUniforms);
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shape {
+    Orbit,
+    Bloom,
+    Gyre,
+    Pearls,
+    Ripple,
+    Twist,
+}
+impl Shape {
+    #[cfg(test)]
+    pub const ALL: [Self; 6] = [Self::Orbit, Self::Bloom, Self::Gyre, Self::Pearls, Self::Ripple, Self::Twist];
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Orbit => "orbit",
+            Self::Bloom => "bloom",
+            Self::Gyre => "gyre",
+            Self::Pearls => "pearls",
+            Self::Ripple => "ripple",
+            Self::Twist => "twist",
+        }
+    }
+}
+
 /// Which motion model drives the frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -71,10 +95,23 @@ pub enum Mode {
     /// Planets & Moon close-up (real texture maps); camera parallax from the landscape core.
     Space,
     Alpenglow,
+    Sculpture(Shape),
 }
 
 impl Mode {
-    pub const ALL: [Mode; 5] = [Mode::Alpenglow, Mode::Landscape, Mode::Ocean, Mode::Space, Mode::Object];
+    pub const ALL: [Mode; 11] = [
+        Mode::Alpenglow,
+        Mode::Landscape,
+        Mode::Ocean,
+        Mode::Space,
+        Mode::Object,
+        Mode::Sculpture(Shape::Orbit),
+        Mode::Sculpture(Shape::Bloom),
+        Mode::Sculpture(Shape::Gyre),
+        Mode::Sculpture(Shape::Pearls),
+        Mode::Sculpture(Shape::Ripple),
+        Mode::Sculpture(Shape::Twist),
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -83,6 +120,7 @@ impl Mode {
             Mode::Ocean => "ocean",
             Mode::Space => "space",
             Mode::Object => "object",
+            Mode::Sculpture(shape) => shape.name(),
         }
     }
 
@@ -93,7 +131,7 @@ impl Mode {
             "ocean" | "sea" => Some(Mode::Ocean),
             "space" | "planets" | "planet" | "moon" => Some(Mode::Space),
             "object" | "model" => Some(Mode::Object),
-            _ => None,
+            name => Self::ALL.into_iter().find(|m| m.name() == name),
         }
     }
 
@@ -113,7 +151,7 @@ pub fn step(mode: Mode, input: &FrameInput, state: &mut SceneState, out: &mut Fr
     // SAFETY: all three pointers come from live references with C layout.
     unsafe {
         match mode {
-            Mode::Object => blood_step_scene(input, state, out),
+            Mode::Object | Mode::Sculpture(_) => blood_step_scene(input, state, out),
             Mode::Landscape | Mode::Ocean | Mode::Space | Mode::Alpenglow => blood_step_landscape(input, state, out),
         }
     }
@@ -125,11 +163,7 @@ pub fn step(mode: Mode, input: &FrameInput, state: &mut SceneState, out: &mut Fr
 
 #[cfg(not(feature = "blood_core"))]
 #[no_mangle]
-pub unsafe extern "C" fn blood_step_scene(
-    input: *const FrameInput,
-    state: *mut SceneState,
-    out: *mut FrameUniforms,
-) {
+pub unsafe extern "C" fn blood_step_scene(input: *const FrameInput, state: *mut SceneState, out: *mut FrameUniforms) {
     if input.is_null() || state.is_null() || out.is_null() {
         return;
     }
@@ -140,11 +174,7 @@ pub unsafe extern "C" fn blood_step_scene(
 
 #[cfg(not(feature = "blood_core"))]
 #[no_mangle]
-pub unsafe extern "C" fn blood_step_landscape(
-    input: *const FrameInput,
-    state: *mut SceneState,
-    out: *mut FrameUniforms,
-) {
+pub unsafe extern "C" fn blood_step_landscape(input: *const FrameInput, state: *mut SceneState, out: *mut FrameUniforms) {
     if input.is_null() || state.is_null() || out.is_null() {
         return;
     }
@@ -159,9 +189,15 @@ mod fallback {
 
     #[derive(Clone, Copy)]
     struct M3 {
-        m00: f32, m01: f32, m02: f32,
-        m10: f32, m11: f32, m12: f32,
-        m20: f32, m21: f32, m22: f32,
+        m00: f32,
+        m01: f32,
+        m02: f32,
+        m10: f32,
+        m11: f32,
+        m12: f32,
+        m20: f32,
+        m21: f32,
+        m22: f32,
     }
 
     #[inline]
@@ -240,10 +276,22 @@ mod fallback {
 
         FrameUniforms {
             model_matrix: [
-                r.m00 * s, r.m01 * s, r.m02 * s, 0.0,
-                r.m10 * s, r.m11 * s, r.m12 * s, 0.0,
-                r.m20 * s, r.m21 * s, r.m22 * s, 0.0,
-                tx, ty, tz, 1.0,
+                r.m00 * s,
+                r.m01 * s,
+                r.m02 * s,
+                0.0,
+                r.m10 * s,
+                r.m11 * s,
+                r.m12 * s,
+                0.0,
+                r.m20 * s,
+                r.m21 * s,
+                r.m22 * s,
+                0.0,
+                tx,
+                ty,
+                tz,
+                1.0,
             ],
             fresnel_power: fresnel,
             morph_factor: morph,
@@ -281,12 +329,7 @@ mod fallback {
         let morph = (t * 0.08).fract();
 
         FrameUniforms {
-            model_matrix: [
-                r.m00, r.m01, r.m02, 0.0,
-                r.m10, r.m11, r.m12, 0.0,
-                r.m20, r.m21, r.m22, 0.0,
-                -cam_x, -cam_y, -cam_z, 1.0,
-            ],
+            model_matrix: [r.m00, r.m01, r.m02, 0.0, r.m10, r.m11, r.m12, 0.0, r.m20, r.m21, r.m22, 0.0, -cam_x, -cam_y, -cam_z, 1.0],
             fresnel_power: glow,
             morph_factor: morph,
             _pad: [0.0; 2],

@@ -144,7 +144,7 @@ impl Face {
             self.line(&format!("{weekday}, {month} {day}"), 48., 768, 68);
         }
         // A separate strip for the preview button, outside the clock sample rect.
-        self.line("Unlock", 48., 768, 487);
+        self.line("Return", 48., 768, 487);
         &self.pixels
     }
 }

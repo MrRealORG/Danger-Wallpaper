@@ -177,6 +177,7 @@ impl Interact {
         over_desktop: bool,
         proj: &Projection,
         clock_cells: f32,
+        clock_scale: f32,
         clock_visible: bool,
         dt: f32,
     ) -> Step {
@@ -192,11 +193,11 @@ impl Interact {
         );
 
         if pressed && over_desktop && mode != Mode::Alpenglow {
-            self.grab = if matches!(mode, Mode::Object | Mode::Space) {
+            self.grab = if matches!(mode, Mode::Object | Mode::Sculpture(_) | Mode::Space) {
                 Grab::Spin
             } else if self.hits_moon(mode, ndc, proj) {
                 Grab::Moon
-            } else if clock_visible && self.hits_clock(mode, ndc, proj, clock_cells) {
+            } else if clock_visible && self.hits_clock(mode, ndc, proj, clock_cells, clock_scale) {
                 Grab::Clock
             } else {
                 Grab::None
@@ -271,11 +272,11 @@ impl Interact {
         dx * dx + dy * dy <= r * r
     }
 
-    fn hits_clock(&self, mode: Mode, ndc: (f32, f32), proj: &Projection, cells: f32) -> bool {
+    fn hits_clock(&self, mode: Mode, ndc: (f32, f32), proj: &Projection, cells: f32, size:f32) -> bool {
         let l = layout(mode);
         let Some((x, y, z)) = Self::project(self.clock, l.clock_dist, proj) else { return false };
-        let hh = l.clock_height * proj.ys / z * 0.5 + 0.02;
-        let hw = l.clock_height * cells * 0.62 * proj.xs / z * 0.5 + 0.02;
+        let hh = l.clock_height * size * proj.ys / z * 0.5 + 0.02;
+        let hw = l.clock_height * size * cells * 0.62 * proj.xs / z * 0.5 + 0.02;
         (ndc.0 - x).abs() <= hw && (ndc.1 - y).abs() <= hh
     }
 }

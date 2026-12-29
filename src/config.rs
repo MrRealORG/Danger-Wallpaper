@@ -111,7 +111,31 @@ pub fn exe_dir() -> PathBuf {
 }
 
 pub fn settings_path() -> PathBuf {
-    exe_dir().join("blood-wallpaper.ini")
+    static PATH: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    PATH.get_or_init(|| {
+        let local = exe_dir().join("blood-wallpaper.ini");
+        // Prefer portable settings. If the executable lives under Program Files,
+        // keep a writable copy for the current user and watch that directory.
+        let writable = if local.exists() {
+            std::fs::OpenOptions::new().write(true).open(&local).is_ok()
+        } else {
+            std::fs::OpenOptions::new().write(true).create_new(true).open(&local).is_ok()
+        };
+        if writable {
+            return local;
+        }
+        let Some(root) = std::env::var_os("LOCALAPPDATA") else {
+            return local;
+        };
+        let dir = PathBuf::from(root).join("Blood Wallpaper");
+        let _ = std::fs::create_dir_all(&dir);
+        let user = dir.join("blood-wallpaper.ini");
+        if !user.exists() && local.is_file() {
+            let _ = std::fs::copy(&local, &user);
+        }
+        user
+    })
+    .clone()
 }
 
 fn resolve(p: &str) -> Option<PathBuf> {
@@ -218,7 +242,7 @@ impl Settings {
                 self.moon_mountains = moon;
                 self.clock_mountains = clock;
             }
-            crate::scene::Mode::Object | crate::scene::Mode::Space | crate::scene::Mode::Alpenglow => {}
+            crate::scene::Mode::Object | crate::scene::Mode::Sculpture(_) | crate::scene::Mode::Space | crate::scene::Mode::Alpenglow => {}
         }
     }
 
@@ -226,8 +250,8 @@ impl Settings {
     pub fn load_or_create() -> Self {
         let path = settings_path();
         match std::fs::read_to_string(&path) {
-            Ok(text) => Self::parse(&text),
-            Err(_) => {
+            Ok(text) if !text.is_empty() => Self::parse(&text),
+            _ => {
                 let s = Self::default();
                 s.save();
                 s
@@ -263,7 +287,7 @@ impl Settings {
                 "bg_bottom" => s.bg_bottom = parse_color(v),
                 "clock_style" => s.clock_style = crate::clock::Style::parse(v),
                 "clock_date" => s.clock_date = parse_bool(v, s.clock_date),
-                "clock_size" => s.clock_size = v.parse::<f32>().ok().filter(|x| x.is_finite()).unwrap_or(1.0).clamp(0.65, 1.15),
+                "clock_size" => s.clock_size = v.parse::<f32>().ok().filter(|x| x.is_finite()).unwrap_or(1.0).clamp(0.4, 1.65),
                 "unlock_animation" => s.unlock_animation = parse_bool(v, s.unlock_animation),
                 "clock" => s.clock = parse_bool(v, s.clock),
                 "clock_seconds" => s.clock_seconds = parse_bool(v, s.clock_seconds),
@@ -292,7 +316,7 @@ impl Settings {
             "# Blood Wallpaper settings. Tray > Settings is the easy way; saving this file applies it instantly.\n\
              # Paths may be absolute or relative to this file. Leave a value empty for the default.\n\
              \n\
-             # alpenglow | landscape (mountains + moon) | ocean (moonlit sea) | space (planets & moon close-up) | object (your .glb)\n\
+             # orbit | bloom | gyre | pearls | ripple | twist | alpenglow | landscape (mountains + moon) | ocean (moonlit sea) | space (planets & moon close-up) | object (your .glb)\n\
              scene = {}\n\
              # space scene: moon | earth | mars | jupiter | saturn | venus | neptune\n\
              body = {}\n\
@@ -379,6 +403,13 @@ impl Settings {
     pub fn save(&self) {
         if let Err(e) = std::fs::write(settings_path(), self.serialize()) {
             crate::log(&format!("could not write settings: {e}"));
+            static WARNED: std::sync::Once = std::sync::Once::new();
+            WARNED.call_once(|| {
+                crate::lock_screen::notice(
+                    &format!("Could not save settings to {}. {e}", settings_path().display()),
+                    windows::Win32::UI::WindowsAndMessaging::MB_ICONWARNING,
+                )
+            });
         }
     }
 }

@@ -352,6 +352,13 @@ float3 sky(float2 q, float3 moon_sc)
     {
         float2 c = q - 0.5;
         c.x *= screen.x * screen.w;                                // aspect-correct vignette
+        if (body.y > 0.5) {
+            // Broad, moving studio lights and a soft pool of reflected colour.
+            float2 glow = c - float2(0.24*sin(wall_time*0.13),0.13);
+            col += rim_color.rgb * (0.25*exp(-dot(glow,glow)*9.0));
+            float2 floorPos = (c-float2(0.0,0.41))*float2(3.3,30.0);
+            col *= 1.0-0.46*exp(-dot(floorPos,floorPos));
+        }
         col *= 1.0 - smoothstep(0.35, 1.05, length(c)) * 0.55;
         col += exp(-dot(c - float2(0.0, 0.05), c - float2(0.0, 0.05)) * 6.0) * 0.045;
     }
@@ -364,6 +371,10 @@ float3 shade_object(float3 N, float3 e, float3 albedo)
     float  m = 2.0 * sqrt(r.x * r.x + r.y * r.y + (1.0 - r.z) * (1.0 - r.z)) + 1e-5;
     float2 muv = float2(0.5 + r.x / m, 0.5 - r.y / m);
     float3 col = matcap_tex.SampleLevel(lin_clamp, muv, 0).rgb * albedo;
+    if (body.y > 0.5) {
+        float lighting = saturate(dot(N, float3(-0.46,0.75,-0.46))*0.5+0.5);
+        col *= lerp(0.21 + rim_color.rgb*0.46, 1.12, lighting);
+    }
     col += rim_color.rgb * pow(saturate(1.0 + dot(e, N)), max(fresnel_power, 0.5)); // 1-line Fresnel rim
     return col;
 }
@@ -568,8 +579,8 @@ float3 typography(float3 col, float2 pixel, float foreground)
     if (any(uv < 0) || any(uv > 1)) return col;
     float aspect = primary.z / primary.w;
     float lift = display.z;
-    float scale = min(0.000634*display.y, 0.000676*aspect) * (1.0+0.13*lift);
-    float2 pt = (uv - float2(0.5, 0.244 - 0.017*lift + 0.025*saturate(1.7-1.8*aspect))) * float2(aspect, 1) / scale + float2(768, 259);
+    float scale = min(0.000634*display.y*(1.0+0.13*lift), 0.00081*aspect);
+    float2 pt = (uv - float2(0.5, max(0.244 - 0.017*lift, 0.038 + 240*scale) + 0.025*saturate(1.7-1.8*aspect))) * float2(aspect, 1) / scale + float2(768, 259);
     if (pt.y > 0 && pt.y < 428 && abs(pt.x - 768) < 760 && foreground < 1) {
         float lod = max(0, -log2(scale*primary.w));
         float mask = coverage(pt, lod);

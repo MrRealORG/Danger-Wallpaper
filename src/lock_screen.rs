@@ -74,13 +74,7 @@ pub struct Transition {
 }
 
 impl Transition {
-    pub fn update(
-        &mut self,
-        now: f64,
-        renderer: &mut crate::renderer::Renderer,
-        animate: bool,
-        unavailable: bool,
-    ) -> Motion {
+    pub fn update(&mut self, now: f64, renderer: &mut crate::renderer::Renderer, animate: bool, unavailable: bool) -> Motion {
         let opening = OPEN.swap(false, Ordering::Relaxed);
         let unlocked = !unavailable && UNLOCKED.swap(false, Ordering::Relaxed);
         let closing = DISMISS.swap(false, Ordering::Relaxed);
@@ -88,6 +82,16 @@ impl Transition {
             renderer.preview = None;
             *self = Self::default();
             return Motion::default();
+        }
+        if unlocked && animate && renderer.preview.is_none() {
+            // The secure desktop has gone away. Reveal the real desktop without
+            // activating a window or intercepting the user's next click.
+            if renderer.start_preview().is_ok() {
+                if let Some(view) = renderer.preview.as_mut() {
+                    view.passive = true;
+                }
+            }
+            self.start = Some(now);
         }
         if opening && renderer.preview.is_none() {
             match renderer.start_preview() {
@@ -112,7 +116,7 @@ impl Transition {
                 *self = Self::default();
                 return Motion::default();
             }
-            return Motion::reveal(t, preview);
+            return Motion::reveal(t, preview && self.open_time.is_some());
         }
         if let Some(opened) = self.open_time {
             let intro = if animate { ease(((now - opened) / 0.28) as f32) } else { 1. };
@@ -128,6 +132,11 @@ impl Transition {
 
 pub unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
+        WM_NCHITTEST if GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_NOACTIVATE.0 as isize != 0 => LRESULT(HTTRANSPARENT as isize),
+        WM_MOUSEWHEEL => {
+            crate::settings_ui::resize_clock((wp.0 >> 16) as i16 > 0);
+            LRESULT(0)
+        }
         WM_LBUTTONUP | WM_CLOSE | WM_KEYDOWN | WM_DISPLAYCHANGE => {
             DISMISS.store(true, Ordering::Relaxed);
             LRESULT(0)
@@ -153,6 +162,7 @@ pub struct Preview {
     composition: Option<Composition>,
     opacity: f32,
     shown: bool,
+    passive: bool,
 }
 
 impl Preview {
@@ -211,7 +221,7 @@ impl Preview {
                     let _ = factory.MakeWindowAssociation(window, DXGI_MWA_NO_ALT_ENTER | DXGI_MWA_NO_WINDOW_CHANGES);
                     (swap, None)
                 };
-                Ok(Self { window, swap, composition, opacity: -1., shown: false })
+                Ok(Self { window, swap, composition, opacity: -1., shown: false, passive: false })
             })();
             if result.is_err() {
                 let _ = DestroyWindow(window);
@@ -234,8 +244,14 @@ impl Preview {
             self.opacity = alpha;
         }
         if !self.shown {
-            let _ = ShowWindow(self.window, SW_SHOW);
-            let _ = SetForegroundWindow(self.window);
+            if self.passive {
+                let style = GetWindowLongPtrW(self.window, GWL_EXSTYLE);
+                SetWindowLongPtrW(self.window, GWL_EXSTYLE, style | (WS_EX_TRANSPARENT | WS_EX_NOACTIVATE).0 as isize);
+                SetWindowPos(self.window, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW)?;
+            } else {
+                let _ = ShowWindow(self.window, SW_SHOW);
+                let _ = SetForegroundWindow(self.window);
+            }
             self.shown = true;
         }
         Ok(())
@@ -258,12 +274,7 @@ pub struct Frame {
 }
 
 /// Allocate staging memory only for thumbnail and lock screen snapshots.
-pub unsafe fn read_frame(
-    device: &ID3D11Device,
-    ctx: &ID3D11DeviceContext,
-    source: &ID3D11Texture2D,
-    fr: Framing,
-) -> Result<Frame> {
+pub unsafe fn read_frame(device: &ID3D11Device, ctx: &ID3D11DeviceContext, source: &ID3D11Texture2D, fr: Framing) -> Result<Frame> {
     let p = fr.primary;
     let (width, height) = ((p.right - p.left) as u32, (p.bottom - p.top) as u32);
     let mut stage = None;
@@ -343,10 +354,8 @@ pub fn apply(frame: Result<Frame>) {
         return;
     }
     std::thread::spawn(move || {
-        let dir = std::env::var_os("LOCALAPPDATA")
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(crate::config::exe_dir)
-            .join("Blood Wallpaper");
+        let dir =
+            std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from).unwrap_or_else(crate::config::exe_dir).join("Blood Wallpaper");
         let path = dir.join("Lock screen.png");
         let saved = frame.map_err(std::io::Error::other).and_then(|img| {
             std::fs::create_dir_all(dir)?;
@@ -356,23 +365,14 @@ pub fn apply(frame: Result<Frame>) {
             notice(&format!("Could not save the lock screen picture. {e}"), MB_ICONERROR);
         } else if let Err(e) = set_image(&path) {
             crate::log(&format!("Windows lock screen: {e}"));
-            let text=HSTRING::from(format!("Windows did not apply the picture automatically. Select Picture, then Browse and choose\n\n{}\n\nOpen Lock screen settings?",path.display()));
+            let text = HSTRING::from(format!(
+                "Windows did not apply the picture automatically. Select Picture, then Browse and choose\n\n{}\n\nOpen Lock screen settings?",
+                path.display()
+            ));
             unsafe {
-                if MessageBoxW(
-                    None,
-                    PCWSTR(text.as_ptr()),
-                    w!("Blood Wallpaper"),
-                    MB_YESNO | MB_ICONINFORMATION | MB_SETFOREGROUND,
-                ) == IDYES
+                if MessageBoxW(None, PCWSTR(text.as_ptr()), w!("Blood Wallpaper"), MB_YESNO | MB_ICONINFORMATION | MB_SETFOREGROUND) == IDYES
                 {
-                    windows::Win32::UI::Shell::ShellExecuteW(
-                        None,
-                        w!("open"),
-                        w!("ms-settings:lockscreen"),
-                        None,
-                        None,
-                        SW_SHOWNORMAL,
-                    );
+                    windows::Win32::UI::Shell::ShellExecuteW(None, w!("open"), w!("ms-settings:lockscreen"), None, None, SW_SHOWNORMAL);
                 }
             }
         } else {

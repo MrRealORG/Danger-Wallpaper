@@ -28,7 +28,7 @@ pub fn set(enabled: bool) -> bool {
     let ok = unsafe {
         if enabled {
             let exe = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default();
-            let cmd: Vec<u16> = format!("\"{exe}\"").encode_utf16().chain(std::iter::once(0)).collect();
+            let cmd: Vec<u16> = format!("\"{exe}\" --background").encode_utf16().chain(std::iter::once(0)).collect();
             let bytes = std::slice::from_raw_parts(cmd.as_ptr() as *const u8, cmd.len() * 2);
             RegSetValueExW(key, VALUE, 0, REG_SZ, Some(bytes)) == ERROR_SUCCESS
         } else {

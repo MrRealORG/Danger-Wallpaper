@@ -4,14 +4,16 @@
 //! The icon itself is a tiny sphere rendered from the current material's MatCap.
 
 use crate::textures::Material;
+use std::sync::atomic::{AtomicIsize, Ordering};
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::UI::Shell::{Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW};
 use windows::Win32::UI::WindowsAndMessaging::*;
-use std::sync::atomic::{AtomicIsize, Ordering};
 
 pub const WM_TRAY: u32 = WM_APP + 1;
 pub const CMD_PREVIEW: usize = 1006;
+pub const CMD_SMALLER: usize = 1008;
+pub const CMD_LARGER: usize = 1009;
 pub const CMD_LOCK: usize = 1007;
 pub const CMD_RELOAD: usize = 1001;
 pub const CMD_EXIT: usize = 1002;
@@ -69,17 +71,7 @@ pub fn set_icon_material(material: Material) {
         }
     }
     let and_mask = [0u8; N * N / 8];
-    let icon = unsafe {
-        CreateIcon(
-            None,
-            N as i32,
-            N as i32,
-            1,
-            32,
-            and_mask.as_ptr(),
-            bgra.as_ptr(),
-        )
-    };
+    let icon = unsafe { CreateIcon(None, N as i32, N as i32, 1, 32, and_mask.as_ptr(), bgra.as_ptr()) };
     if let Ok(h) = icon {
         let old = ICON.swap(h.0 as isize, Ordering::Relaxed);
         if old != 0 {
@@ -177,12 +169,26 @@ pub fn show_menu(hwnd: HWND, st: &MenuState) -> usize {
             return 0;
         };
         let radio = MENU_ITEM_FLAGS(MFT_RADIOCHECK.0);
-        let scene_names = [w!("Alpenglow"), w!("Moonlit Mountains"), w!("Moonlit Ocean"), w!("Planets && Moon"), w!("Floating Object / Model")];
+        let scene_names = [
+            w!("Alpenglow"),
+            w!("Moonlit Mountains"),
+            w!("Moonlit Ocean"),
+            w!("Planets && Moon"),
+            w!("Floating Object / Model"),
+            w!("Orbital rings"),
+            w!("Lotus bloom"),
+            w!("Triple helix"),
+            w!("Pearl constellation"),
+            w!("Ripple halo"),
+            w!("Twisted ribbon"),
+        ];
         for (i, m) in crate::scene::Mode::ALL.iter().enumerate() {
             let _ = AppendMenuW(scenes, check(*m == st.scene) | radio, CMD_SCENE + i, scene_names[i]);
         }
 
-        let _ = AppendMenuW(menu, MF_STRING, CMD_PREVIEW, w!("Preview unlock animation"));
+        let _ = AppendMenuW(menu, MF_STRING, CMD_PREVIEW, w!("Open live clock (display only)\tCtrl+Alt+L"));
+        let _ = AppendMenuW(menu, MF_STRING, CMD_LARGER, w!("Larger clock\tCtrl+Alt++"));
+        let _ = AppendMenuW(menu, MF_STRING, CMD_SMALLER, w!("Smaller clock\tCtrl+Alt+-"));
         let _ = AppendMenuW(menu, MF_STRING, CMD_LOCK, w!("Lock Windows now"));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         let _ = AppendMenuW(menu, MF_STRING, CMD_RELOAD, w!("Reload Model && Settings"));
@@ -199,15 +205,7 @@ pub fn show_menu(hwnd: HWND, st: &MenuState) -> usize {
         let _ = GetCursorPos(&mut pt);
         // Required so the menu closes when the user clicks elsewhere.
         let _ = SetForegroundWindow(hwnd);
-        let cmd = TrackPopupMenu(
-            menu,
-            TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON | TPM_BOTTOMALIGN,
-            pt.x,
-            pt.y,
-            0,
-            hwnd,
-            None,
-        );
+        let cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON | TPM_BOTTOMALIGN, pt.x, pt.y, 0, hwnd, None);
         let _ = PostMessageW(hwnd, WM_NULL, WPARAM(0), LPARAM(0));
         let _ = DestroyMenu(menu); // also destroys the attached submenu
         cmd.0 as usize

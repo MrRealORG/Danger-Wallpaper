@@ -52,7 +52,32 @@ const ID_CAPTURE: i32 = 128;
 const ID_IMAGE: i32 = 129;
 const ID_TIP: i32 = 130;
 const LABEL: i32 = 200;
-const CLOCK_SIZES: [f32; 3] = [0.72, 1., 1.15];
+const CLOCK_SIZES: [f32; 11] = [0.4, 0.5, 0.6, 0.75, 0.9, 1., 1.1, 1.2, 1.35, 1.5, 1.65];
+
+pub fn step_size(value: f32, larger: bool) -> f32 {
+    if larger {
+        CLOCK_SIZES.into_iter().find(|v| *v > value + 0.001).unwrap_or(1.65)
+    } else {
+        CLOCK_SIZES.into_iter().rev().find(|v| *v < value - 0.001).unwrap_or(0.4)
+    }
+}
+
+pub fn resize_clock(larger: bool) {
+    let mut s = Settings::load_or_create();
+    s.clock_size = step_size(s.clock_size, larger);
+    s.clock = true;
+    s.save();
+    crate::RELOAD.store(true, Ordering::Relaxed);
+    let window = HWND(WINDOW.load(Ordering::Relaxed) as _);
+    if !window.0.is_null() {
+        unsafe {
+            let index = CLOCK_SIZES.iter().position(|v| *v == s.clock_size).unwrap_or(5);
+            SendMessageW(GetDlgItem(window, ID_SCALE).unwrap_or_default(), CB_SETCURSEL, WPARAM(index), LPARAM(0));
+            SendMessageW(GetDlgItem(window, ID_CLOCK).unwrap_or_default(), BM_SETCHECK, WPARAM(1), LPARAM(0));
+        }
+    }
+}
+
 static THUMBNAIL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static BITMAP: AtomicIsize = AtomicIsize::new(0);
 
@@ -117,12 +142,18 @@ unsafe fn replace_bitmap(handle: isize) {
     }
 }
 
-const SCENES: [(&str, Mode); 5] = [
+const SCENES: [(&str, Mode); 11] = [
     ("Alpenglow", Mode::Alpenglow),
     ("Moonlit Mountains", Mode::Landscape),
     ("Moonlit Ocean", Mode::Ocean),
     ("Planets & Moon close-up", Mode::Space),
-    ("Floating Object / Model", Mode::Object),
+    ("Custom model / knot", Mode::Object),
+    ("Orbital rings", Mode::Sculpture(crate::scene::Shape::Orbit)),
+    ("Lotus bloom", Mode::Sculpture(crate::scene::Shape::Bloom)),
+    ("Triple helix", Mode::Sculpture(crate::scene::Shape::Gyre)),
+    ("Pearl constellation", Mode::Sculpture(crate::scene::Shape::Pearls)),
+    ("Ripple halo", Mode::Sculpture(crate::scene::Shape::Ripple)),
+    ("Twisted ribbon", Mode::Sculpture(crate::scene::Shape::Twist)),
 ];
 const BODY_SIZES: [(&str, f32); 5] =
     [("Small", 0.55), ("Fills the screen", 0.85), ("Big", 1.2), ("Huge close-up", 1.7), ("Surface fly-by", 2.4)];
@@ -148,6 +179,7 @@ pub fn open() {
     let existing = HWND(WINDOW.load(Ordering::Relaxed) as *mut _);
     unsafe {
         if !existing.0.is_null() && IsWindow(existing).as_bool() {
+            refresh();
             let _ = ShowWindow(existing, SW_SHOWNORMAL);
             let _ = SetForegroundWindow(existing);
             return;
@@ -290,9 +322,7 @@ unsafe fn create() -> windows::core::Result<()> {
     let fi: Vec<String> = FPS_IDLE.iter().map(|f| format!("{f} fps")).collect();
     let fi_ref: Vec<&str> = fi.iter().map(String::as_str).collect();
     combo("Idle", ID_FPS_IDLE, &fi_ref, nearest(&FPS_IDLE, s.idle_fps), y);
-    y += rh + sc(10);
-
-    check("Start with Windows", ID_AUTOSTART, crate::autostart::is_enabled(), lx, y);
+    check("Start with Windows", ID_AUTOSTART, crate::autostart::is_enabled(), lx, sc(315));
     let button = |label: &str, id: i32, x: i32, y: i32, width: i32| {
         control(hwnd, w!("BUTTON"), label, WS_TABSTOP.0 | BS_PUSHBUTTON as u32, sc(x), sc(y), sc(width), sc(34), id);
     };
@@ -311,7 +341,7 @@ unsafe fn create() -> windows::core::Result<()> {
         .min_by(|a, b| (a.1 - s.clock_size).abs().total_cmp(&(b.1 - s.clock_size).abs()))
         .map(|x| x.0)
         .unwrap_or(1);
-    combo("Size", ID_SCALE, &["Compact", "Standard", "Large"], size, sc(301));
+    combo("Size", ID_SCALE, &["40%", "50%", "60%", "75%", "90%", "100%", "110%", "120%", "135%", "150%", "165%"], size, sc(301));
     check("Desktop clock", ID_CLOCK, s.clock, x, sc(335));
     check("Show date", ID_DATE, s.clock_date, sc(210), sc(335));
     check("24-hour time", ID_24H, s.clock_24h, x, sc(363));
@@ -321,15 +351,18 @@ unsafe fn create() -> windows::core::Result<()> {
     check("Animate wallpaper after sign-in", ID_MOTION, s.unlock_animation, x, sc(439));
     let hint = static_text(
         hwnd,
-        "Windows uses a still picture and its own clock. Preview shows the live wallpaper without locking your PC.",
+        "Live clock is for display only. Win + L locks securely with the Windows clock and your saved picture.",
         x,
         sc(474),
         sc(360),
     );
     let _ = SetWindowPos(hint, None, 0, 0, sc(360), sc(57), SWP_NOMOVE | SWP_NOZORDER);
     let _ = SetPropW(hint, w!("hint"), windows::Win32::Foundation::HANDLE(1 as _));
-    button("Preview unlock", ID_PREVIEW, 24, 540, 153);
+    button("Open live clock", ID_PREVIEW, 24, 540, 153);
     button("Set lock screen picture", ID_CAPTURE, 187, 540, 197);
+    button("Clock −", 131, 418, 500, 106);
+    button("Clock +", 132, 532, 500, 106);
+    button("Lock Windows", 133, 646, 500, 134);
     sync_controls(hwnd, &s);
     refresh();
     let _ = ShowWindow(hwnd, SW_SHOWNORMAL);
@@ -423,7 +456,7 @@ unsafe fn sync_controls(hwnd: HWND, s: &Settings) {
     let vista = s.scene.is_vista();
     let space = s.scene == Mode::Space;
     let photo = s.scene == Mode::Alpenglow;
-    let object = s.scene == Mode::Object;
+    let object = matches!(s.scene, Mode::Object | Mode::Sculpture(_));
     row(ID_SKY, 84, vista);
     row(ID_MATERIAL, 84, object);
     row(ID_SIZE, 120, object);
@@ -440,6 +473,7 @@ unsafe fn sync_controls(hwnd: HWND, s: &Settings) {
         Mode::Alpenglow => "The peak overlaps the clock at standard and large sizes. Turn off drifting clouds for a still foreground.",
         Mode::Landscape | Mode::Ocean => "Drag the moon to change the lighting. Choose Digital 3D to move the clock behind the scenery.",
         Mode::Space => "Drag to spin the globe. Choose the Moon to show its current phase or set your own.",
+        Mode::Sculpture(_) => "Drag on the desktop to spin the sculpture. Change its finish and size above.",
         Mode::Object => "Drag to spin the model. To use your own object, place model.glb beside the app and select Reload in the tray menu.",
     };
     let text = wide(tip);
@@ -456,7 +490,7 @@ unsafe fn sync_controls(hwnd: HWND, s: &Settings) {
         row(ID_FPS_IDLE, 444, true);
     }
     let digital = vista && s.clock_style == crate::clock::Style::Digital;
-    enabled(ID_SCALE, !digital);
+
     enabled(ID_DATE, !digital);
 }
 
@@ -482,7 +516,11 @@ unsafe fn apply(hwnd: HWND, id: i32) {
         ID_FPS_IDLE => s.idle_fps = FPS_IDLE[pick()],
         ID_CLOCK => s.clock = on(),
         ID_STYLE => s.clock_style = crate::clock::Style::ALL[pick()],
-        ID_SCALE => s.clock_size = CLOCK_SIZES[pick()],
+        ID_SCALE => {
+            s.clock_size = CLOCK_SIZES[pick()];
+            s.clock = true;
+            SendMessageW(GetDlgItem(hwnd, ID_CLOCK).unwrap_or_default(), BM_SETCHECK, WPARAM(1), LPARAM(0));
+        }
         ID_DATE => s.clock_date = on(),
         ID_MOTION => s.unlock_animation = on(),
         ID_SECONDS => s.clock_seconds = on(),
@@ -519,6 +557,8 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
                         crate::AUTOSTART_ON.store(want, Ordering::Relaxed);
                     }
                 }
+                131 | 132 if code == BN_CLICKED => resize_clock(id==132),
+                133 if code == BN_CLICKED => crate::lock_screen::lock_now(),
                 ID_PREVIEW if code == BN_CLICKED => crate::lock_screen::OPEN.store(true,Ordering::Relaxed),
                 ID_CAPTURE if code == BN_CLICKED => crate::lock_screen::CAPTURE.store(true,Ordering::Relaxed),
                 ID_RESET if code == BN_CLICKED => {
@@ -571,6 +611,20 @@ pub fn open_ini() {
         let r = windows::Win32::UI::Shell::ShellExecuteW(None, w!("open"), w!("notepad.exe"), PCWSTR(p.as_ptr()), None, SW_SHOWNORMAL);
         if r.0 as isize <= 32 {
             crate::log("could not start Notepad for the settings file");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn clock_size_steps_in_both_directions() {
+        assert_eq!(step_size(0.4, false), 0.4);
+        assert_eq!(step_size(1.65, true), 1.65);
+        for pair in CLOCK_SIZES.windows(2) {
+            assert_eq!(step_size(pair[0], true), pair[1]);
+            assert_eq!(step_size(pair[1], false), pair[0]);
         }
     }
 }

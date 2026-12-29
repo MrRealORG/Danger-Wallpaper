@@ -81,7 +81,6 @@ static SKY_TICK: AtomicBool = AtomicBool::new(false);
 static ON_BATTERY: AtomicBool = AtomicBool::new(false);
 static mut WM_TASKBAR_CREATED: u32 = 0;
 
-const WM_OPEN_SETTINGS: u32 = WM_APP + 2;
 const TIMER_OCCLUSION: usize = 1;
 const TIMER_DEBOUNCE: usize = 2;
 const OCCLUSION_POLL_MS: u32 = 1500;
@@ -104,8 +103,12 @@ pub fn log(msg: &str) {
 
 unsafe extern "system" fn control_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
-        WM_OPEN_SETTINGS => {
-            OPEN_SETTINGS.store(true, Ordering::Relaxed);
+        WM_HOTKEY => {
+            match wp.0 {
+                21 => lock_screen::OPEN.store(true,Ordering::Relaxed),
+                22 | 23 => settings_ui::resize_clock(wp.0==22),
+                _ => {}
+            }
             LRESULT(0)
         }
         tray::WM_TRAY => {
@@ -127,6 +130,8 @@ unsafe extern "system" fn control_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
                         MANUAL_RELOAD.store(true, Ordering::Relaxed);
                         RELOAD.store(true, Ordering::Relaxed);
                     }
+                    tray::CMD_SMALLER => settings_ui::resize_clock(false),
+                    tray::CMD_LARGER => settings_ui::resize_clock(true),
                     tray::CMD_LOCK => lock_screen::lock_now(),
                     tray::CMD_PREVIEW => lock_screen::OPEN.store(true, Ordering::Relaxed),
                     tray::CMD_EXIT => QUIT.store(true, Ordering::Relaxed),
@@ -318,6 +323,7 @@ fn build_mesh(s: &Settings) -> (Option<PathBuf>, mesh::MeshData, ModelTexture) {
             (None, m, None)
         }
         Mode::Space => (None, mesh::space_body(s.body.info().ring), None),
+        Mode::Sculpture(shape) => (None, mesh::sculpture::build(shape), None),
         Mode::Object => {
             let path = find_model(&s.model);
             let (m, t) = load_mesh(path.as_deref());
@@ -391,7 +397,7 @@ fn vista_state(s: &Settings, it: &vista::Interact) -> renderer::Vista {
     let on = |b: bool| if b { 1.0 } else { 0.0 };
     renderer::Vista {
         moon: it.moon_world(s.scene),
-        clock: [c[0], c[1], c[2], l.clock_height],
+        clock: [c[0], c[1], c[2], l.clock_height*s.clock_size],
         clock_time: [h, st.wMinute as f32, st.wSecond as f32, on(s.clock_seconds)],
         fx: [on(s.shooting_stars), on(s.clouds), on(s.aurora), on(s.clock && s.clock_style == clock::Style::Digital)],
     }
@@ -547,9 +553,11 @@ fn main() {
     // Single instance.
     let _instance = unsafe { CreateMutexW(None, true, w!("Local\\BloodWallpaper.SingleInstance")) };
     if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+        if std::env::args().any(|a|a=="--background") {return;}
         unsafe {
             if let Ok(control) = FindWindowW(w!("BloodWallpaperControl"), w!("Blood Wallpaper Control")) {
-                let _ = PostMessageW(control, WM_OPEN_SETTINGS, WPARAM(0), LPARAM(0));
+                // Older versions also understand the tray double-click message.
+                let _ = PostMessageW(control, tray::WM_TRAY, WPARAM(0), LPARAM(WM_LBUTTONDBLCLK as isize));
             }
         }
         return;
@@ -571,7 +579,7 @@ fn run() -> windows::core::Result<()> {
         // WIC (custom images) needs COM on this thread.
         let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED);
     }
-    OPEN_SETTINGS.store(!config::settings_path().exists(), Ordering::Relaxed);
+    OPEN_SETTINGS.store(!std::env::args().any(|a|a=="--background"), Ordering::Relaxed);
     let mut settings = effective_settings(&args);
     mirror_menu_state(&settings);
     AUTOSTART_ON.store(autostart::is_enabled(), Ordering::Relaxed);
@@ -604,6 +612,12 @@ fn run() -> windows::core::Result<()> {
     tray::set_icon_material(settings.material);
     tray::add(control);
     unsafe {
+        use windows::Win32::UI::Input::KeyboardAndMouse::*;
+        for (id,key) in [(21,VK_L),(22,VK_OEM_PLUS),(23,VK_OEM_MINUS)] {
+            if RegisterHotKey(control,id,MOD_CONTROL | MOD_ALT | MOD_NOREPEAT,key.0 as u32).is_err() {
+                log(&format!("Shortcut {id} unavailable. Use the tray menu."));
+            }
+        }
         let _ = WTSRegisterSessionNotification(control, NOTIFY_FOR_THIS_SESSION);
         let _ = RegisterPowerSettingNotification(HANDLE(control.0), &GUID_CONSOLE_DISPLAY_STATE, DEVICE_NOTIFY_WINDOW_HANDLE);
         SetTimer(control, TIMER_OCCLUSION, OCCLUSION_POLL_MS, None);
@@ -641,7 +655,7 @@ fn run() -> windows::core::Result<()> {
     // ini's timestamp. A kernel change notification, so it costs nothing while idle.
     let settings_file = config::settings_path();
     let mut settings_stamp = file_stamp(&settings_file);
-    let watch_dir: Vec<u16> = config::exe_dir().as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+    let watch_dir: Vec<u16> = settings_file.parent().unwrap_or(Path::new(".")).as_os_str().encode_wide().chain(std::iter::once(0)).collect();
     let watch = unsafe {
         windows::Win32::Storage::FileSystem::FindFirstChangeNotificationW(
             PCWSTR(watch_dir.as_ptr()),
@@ -990,6 +1004,7 @@ fn run() -> windows::core::Result<()> {
             over_desktop,
             &renderer.projection(),
             cells,
+            settings.clock_size,
             settings.clock && settings.clock_style == clock::Style::Digital,
             dt as f32,
         );
@@ -1001,7 +1016,7 @@ fn run() -> windows::core::Result<()> {
             settings_stamp = file_stamp(&settings_file);
         }
         match settings.scene {
-            Mode::Object => vista::apply_spin(&mut uniforms.model_matrix, interact.yaw, interact.pitch),
+            Mode::Object | Mode::Sculpture(_) => vista::apply_spin(&mut uniforms.model_matrix, interact.yaw, interact.pitch),
             Mode::Space => {
                 space_model(&mut uniforms.model_matrix, settings.body, scene_time as f32, interact.yaw, interact.pitch);
                 let mut v = renderer::Vista::default();
@@ -1057,6 +1072,9 @@ fn run() -> windows::core::Result<()> {
             if !h.is_invalid() {
                 let _ = UnhookWinEvent(h);
             }
+        }
+        for id in 21..=23 {
+            let _=windows::Win32::UI::Input::KeyboardAndMouse::UnregisterHotKey(control,id);
         }
         let _ = KillTimer(control, TIMER_OCCLUSION);
         let _ = CloseHandle(timer);
