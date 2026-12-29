@@ -1,8 +1,10 @@
 //! Direct3D 11 renderer: one pipeline, one draw call per frame, nothing allocated per frame.
 
+use crate::config::Settings;
 use crate::mesh::{MeshData, Vertex};
 use crate::scene::FrameUniforms;
 use crate::textures::{self, Material};
+use std::path::PathBuf;
 use windows::core::{s, Interface, PCSTR};
 use windows::Win32::Foundation::{HMODULE, HWND, RECT};
 use windows::Win32::Graphics::Direct3D::Fxc::{D3DCompile, D3DCOMPILE_ENABLE_STRICTNESS, D3DCOMPILE_OPTIMIZATION_LEVEL3};
@@ -33,10 +35,40 @@ pub struct Framing {
     pub primary: RECT,
 }
 
+/// Everything about how the object looks, taken from the settings file.
+#[derive(Clone, Debug)]
+pub struct Look {
+    pub material: Material,
+    pub matcap: Option<PathBuf>,
+    pub normal_map: Option<PathBuf>,
+    pub normal_strength: Option<f32>,
+    pub rim_color: Option<[f32; 3]>,
+    pub bg_top: Option<[f32; 3]>,
+    pub bg_bottom: Option<[f32; 3]>,
+    pub object_size: f32,
+}
+
+impl Look {
+    pub fn from_settings(s: &Settings) -> Self {
+        Self {
+            material: s.material,
+            matcap: s.matcap.clone(),
+            normal_map: s.normal_map.clone(),
+            normal_strength: s.normal_strength,
+            rim_color: s.rim_color,
+            bg_top: s.bg_top,
+            bg_bottom: s.bg_bottom,
+            object_size: s.object_size,
+        }
+    }
+}
+
 pub struct Renderer {
     device: ID3D11Device,
     ctx: ID3D11DeviceContext,
     swap: IDXGISwapChain1,
+    back: Option<ID3D11Texture2D>,
+    msaa_target: Option<ID3D11Texture2D>,
     rtv: Option<ID3D11RenderTargetView>,
     dsv: Option<ID3D11DepthStencilView>,
     vb: Option<ID3D11Buffer>,
@@ -47,8 +79,8 @@ pub struct Renderer {
     _vs: ID3D11VertexShader,
     _ps: ID3D11PixelShader,
     _layout: ID3D11InputLayout,
-    _matcap: ID3D11ShaderResourceView,
-    _normal: ID3D11ShaderResourceView,
+    matcap: ID3D11ShaderResourceView,
+    normal: ID3D11ShaderResourceView,
     _samplers: [Option<ID3D11SamplerState>; 2],
     _raster: ID3D11RasterizerState,
     _depth: ID3D11DepthStencilState,
@@ -56,7 +88,8 @@ pub struct Renderer {
     width: u32,
     height: u32,
     flip_model: bool,
-    material: Material,
+    msaa: u32,
+    look: Look,
     framing: Framing,
 }
 
@@ -158,8 +191,9 @@ fn create_swapchain(device: &ID3D11Device, hwnd: HWND, w: u32, h: u32) -> window
 }
 
 impl Renderer {
-    pub fn new(hwnd: HWND, framing: Framing, material: Material, mesh: &MeshData) -> windows::core::Result<Self> {
+    pub fn new(hwnd: HWND, framing: Framing, look: &Look, msaa_request: u32, mesh: &MeshData) -> windows::core::Result<Self> {
         let (device, ctx) = create_device()?;
+        let msaa = pick_msaa(&device, msaa_request);
         let w = (framing.surface.right - framing.surface.left).max(1) as u32;
         let h = (framing.surface.bottom - framing.surface.top).max(1) as u32;
         let (swap, flip_model) = create_swapchain(&device, hwnd, w, h)?;
@@ -212,15 +246,8 @@ impl Renderer {
             let cb_frame = Self::dynamic_cb(&device, core::mem::size_of::<FrameUniforms>() as u32)?;
             let cb_camera = Self::dynamic_cb(&device, core::mem::size_of::<CameraCb>() as u32)?;
 
-            // ---- textures (generated once, CPU copies dropped right after upload)
-            let matcap = {
-                let px = textures::build_matcap(material);
-                Self::texture(&device, textures::MATCAP_SIZE, &[px])?
-            };
-            let normal = {
-                let mips = textures::build_normal_map();
-                Self::texture(&device, textures::NORMAL_SIZE, &mips)?
-            };
+            // ---- textures (CPU copies dropped right after upload)
+            let (matcap, normal) = make_textures(&device, &ctx, look)?;
 
             // ---- fixed-function state
             let mut clamp = None;
@@ -256,6 +283,7 @@ impl Renderer {
                     FillMode: D3D11_FILL_SOLID,
                     CullMode: D3D11_CULL_NONE,
                     DepthClipEnable: true.into(),
+                    MultisampleEnable: (msaa > 1).into(),
                     ..Default::default()
                 },
                 Some(&mut raster),
@@ -278,6 +306,8 @@ impl Renderer {
                 device,
                 ctx,
                 swap,
+                back: None,
+                msaa_target: None,
                 rtv: None,
                 dsv: None,
                 vb: None,
@@ -287,8 +317,8 @@ impl Renderer {
                 _vs: vs,
                 _ps: ps,
                 _layout: layout,
-                _matcap: matcap,
-                _normal: normal,
+                matcap,
+                normal,
                 _samplers: [clamp, wrap],
                 _raster: raster,
                 _depth: depth,
@@ -296,7 +326,8 @@ impl Renderer {
                 width: w,
                 height: h,
                 flip_model,
-                material,
+                msaa,
+                look: look.clone(),
                 framing,
             };
             r.create_targets()?;
@@ -309,6 +340,22 @@ impl Renderer {
 
     pub fn is_flip_model(&self) -> bool {
         self.flip_model
+    }
+
+    pub fn msaa(&self) -> u32 {
+        self.msaa
+    }
+
+    /// Swap material / textures / colours / size without touching the device or swap chain.
+    pub fn set_look(&mut self, look: &Look) -> windows::core::Result<()> {
+        let (matcap, normal) = make_textures(&self.device, &self.ctx, look)?;
+        self.matcap = matcap;
+        self.normal = normal;
+        self.look = look.clone();
+        unsafe {
+            self.ctx.PSSetShaderResources(0, Some(&[Some(self.matcap.clone()), Some(self.normal.clone())]));
+        }
+        self.write_camera()
     }
 
     fn dynamic_cb(device: &ID3D11Device, size: u32) -> windows::core::Result<ID3D11Buffer> {
@@ -361,12 +408,96 @@ impl Renderer {
         }
     }
 
+    fn texture_rect(device: &ID3D11Device, w: u32, h: u32, mips: &[Vec<u8>]) -> windows::core::Result<ID3D11ShaderResourceView> {
+        let init = D3D11_SUBRESOURCE_DATA { pSysMem: mips[0].as_ptr() as *const _, SysMemPitch: w * 4, SysMemSlicePitch: 0 };
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: w,
+            Height: h,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Usage: D3D11_USAGE_IMMUTABLE,
+            BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+            CPUAccessFlags: 0,
+            MiscFlags: 0,
+        };
+        unsafe {
+            let mut tex = None;
+            device.CreateTexture2D(&desc, Some(&init), Some(&mut tex))?;
+            let tex = tex.ok_or(windows::Win32::Foundation::E_FAIL)?;
+            let mut srv = None;
+            device.CreateShaderResourceView(&tex, None, Some(&mut srv))?;
+            srv.ok_or_else(|| windows::Win32::Foundation::E_FAIL.into())
+        }
+    }
+
+    /// Full mip chain built by the GPU (used for user normal maps of any size).
+    fn texture_with_gpu_mips(
+        device: &ID3D11Device,
+        ctx: &ID3D11DeviceContext,
+        w: u32,
+        h: u32,
+        rgba: &[u8],
+    ) -> windows::core::Result<ID3D11ShaderResourceView> {
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: w,
+            Height: h,
+            MipLevels: 0, // full chain
+            ArraySize: 1,
+            Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: (D3D11_BIND_SHADER_RESOURCE.0 | D3D11_BIND_RENDER_TARGET.0) as u32,
+            CPUAccessFlags: 0,
+            MiscFlags: D3D11_RESOURCE_MISC_GENERATE_MIPS.0 as u32,
+        };
+        unsafe {
+            let mut tex = None;
+            device.CreateTexture2D(&desc, None, Some(&mut tex))?;
+            let tex = tex.ok_or(windows::Win32::Foundation::E_FAIL)?;
+            ctx.UpdateSubresource(&tex, 0, None, rgba.as_ptr() as *const _, w * 4, 0);
+            let mut srv = None;
+            device.CreateShaderResourceView(&tex, None, Some(&mut srv))?;
+            let srv = srv.ok_or(windows::Win32::Foundation::E_FAIL)?;
+            ctx.GenerateMips(&srv);
+            Ok(srv)
+        }
+    }
+
     fn create_targets(&mut self) -> windows::core::Result<()> {
         unsafe {
             let back: ID3D11Texture2D = self.swap.GetBuffer(0)?;
+            let samples = DXGI_SAMPLE_DESC { Count: self.msaa, Quality: 0 };
             let mut rtv = None;
-            self.device.CreateRenderTargetView(&back, None, Some(&mut rtv))?;
+            if self.msaa > 1 {
+                // Render into a multisampled target, resolve into the back buffer once per frame.
+                let mut tex = None;
+                self.device.CreateTexture2D(
+                    &D3D11_TEXTURE2D_DESC {
+                        Width: self.width,
+                        Height: self.height,
+                        MipLevels: 1,
+                        ArraySize: 1,
+                        Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                        SampleDesc: samples,
+                        Usage: D3D11_USAGE_DEFAULT,
+                        BindFlags: D3D11_BIND_RENDER_TARGET.0 as u32,
+                        CPUAccessFlags: 0,
+                        MiscFlags: 0,
+                    },
+                    None,
+                    Some(&mut tex),
+                )?;
+                let tex = tex.ok_or(windows::Win32::Foundation::E_FAIL)?;
+                self.device.CreateRenderTargetView(&tex, None, Some(&mut rtv))?;
+                self.msaa_target = Some(tex);
+            } else {
+                self.device.CreateRenderTargetView(&back, None, Some(&mut rtv))?;
+                self.msaa_target = None;
+            }
             self.rtv = rtv;
+            self.back = Some(back);
 
             let mut depth_tex = None;
             self.device.CreateTexture2D(
@@ -376,7 +507,7 @@ impl Renderer {
                     MipLevels: 1,
                     ArraySize: 1,
                     Format: DXGI_FORMAT_D24_UNORM_S8_UINT,
-                    SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                    SampleDesc: samples,
                     Usage: D3D11_USAGE_DEFAULT,
                     BindFlags: D3D11_BIND_DEPTH_STENCIL.0 as u32,
                     CPUAccessFlags: 0,
@@ -413,7 +544,7 @@ impl Renderer {
             let cbs = [Some(self.cb_frame.clone()), Some(self.cb_camera.clone())];
             c.VSSetConstantBuffers(0, Some(&cbs));
             c.PSSetConstantBuffers(0, Some(&cbs));
-            c.PSSetShaderResources(0, Some(&[Some(self._matcap.clone()), Some(self._normal.clone())]));
+            c.PSSetShaderResources(0, Some(&[Some(self.matcap.clone()), Some(self.normal.clone())]));
             c.PSSetSamplers(0, Some(&self._samplers));
             c.RSSetState(&self._raster);
             c.OMSetDepthStencilState(&self._depth, 0);
@@ -470,9 +601,9 @@ impl Renderer {
         let sh = (surf.bottom - surf.top).max(1) as f32;
         let ph = (prim.bottom - prim.top).max(1) as f32;
 
-        // Object (unit sphere) fills ~45% of the primary monitor's height.
+        // Object (unit sphere, diameter 2) fills `object_size` of the primary monitor's height.
         let dist = 7.5f32;
-        let half_h_primary = 2.25f32;
+        let half_h_primary = 1.0 / self.look.object_size.clamp(0.2, 0.9);
         let half_h = half_h_primary * sh / ph;
         let ys = dist / half_h;
         let xs = ys * sh / sw;
@@ -494,7 +625,11 @@ impl Renderer {
             ox * dist, oy * dist, q * dist - zn * q, dist,
         ];
 
-        let (rim, nstr, top, bottom) = self.material.palette();
+        let (rim, nstr, top, bottom) = self.look.material.palette();
+        let rim = self.look.rim_color.unwrap_or(rim);
+        let nstr = self.look.normal_strength.unwrap_or(nstr);
+        let top = self.look.bg_top.unwrap_or(top);
+        let bottom = self.look.bg_bottom.unwrap_or(bottom);
         let cam = CameraCb {
             view_proj,
             eye_pos: [0.0, 0.0, -dist, 0.0],
@@ -527,6 +662,8 @@ impl Renderer {
                 self.ctx.OMSetRenderTargets(None, None);
                 self.rtv = None;
                 self.dsv = None;
+                self.back = None;
+                self.msaa_target = None;
                 self.ctx.Flush();
                 self.swap.ResizeBuffers(0, w, h, DXGI_FORMAT_UNKNOWN, DXGI_SWAP_CHAIN_FLAG(0))?;
             }
@@ -551,6 +688,9 @@ impl Renderer {
             }
             // No colour clear: the background triangle writes every pixel (saves iGPU bandwidth).
             c.DrawIndexed(self.index_count, 0, 0);
+            if let (Some(back), Some(ms)) = (&self.back, &self.msaa_target) {
+                c.ResolveSubresource(back, 0, ms, 0, DXGI_FORMAT_B8G8R8A8_UNORM);
+            }
             let hr = self.swap.Present(0, DXGI_PRESENT(0));
             if hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET {
                 return Err(hr.into());
@@ -562,6 +702,55 @@ impl Renderer {
         }
         Ok(())
     }
+}
+
+/// Highest supported sample count not above the request (colour and depth must both support it).
+fn pick_msaa(device: &ID3D11Device, request: u32) -> u32 {
+    for count in [8u32, 4, 2] {
+        if count > request {
+            continue;
+        }
+        let ok = |fmt| unsafe { device.CheckMultisampleQualityLevels(fmt, count).map(|q| q > 0).unwrap_or(false) };
+        if ok(DXGI_FORMAT_B8G8R8A8_UNORM) && ok(DXGI_FORMAT_D24_UNORM_S8_UINT) {
+            return count;
+        }
+    }
+    1
+}
+
+/// MatCap + normal map: the user's images when set and loadable, otherwise the procedural ones.
+fn make_textures(
+    device: &ID3D11Device,
+    ctx: &ID3D11DeviceContext,
+    look: &Look,
+) -> windows::core::Result<(ID3D11ShaderResourceView, ID3D11ShaderResourceView)> {
+    let matcap = match look.matcap.as_deref().map(crate::imaging::load) {
+        Some(Ok(img)) => {
+            crate::log(&format!("custom MatCap {}x{}", img.width, img.height));
+            Renderer::texture_rect(device, img.width, img.height, &[img.rgba])?
+        }
+        other => {
+            if let Some(Err(e)) = other {
+                crate::log(&format!("custom MatCap failed, using built-in: {e}"));
+            }
+            let px = textures::build_matcap(look.material);
+            Renderer::texture(device, textures::MATCAP_SIZE, &[px])?
+        }
+    };
+    let normal = match look.normal_map.as_deref().map(crate::imaging::load) {
+        Some(Ok(img)) => {
+            crate::log(&format!("custom normal map {}x{}", img.width, img.height));
+            Renderer::texture_with_gpu_mips(device, ctx, img.width, img.height, &img.rgba)?
+        }
+        other => {
+            if let Some(Err(e)) = other {
+                crate::log(&format!("custom normal map failed, using built-in: {e}"));
+            }
+            let mips = textures::build_normal_map();
+            Renderer::texture(device, textures::NORMAL_SIZE, &mips)?
+        }
+    };
+    Ok((matcap, normal))
 }
 
 #[inline]

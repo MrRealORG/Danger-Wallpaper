@@ -1,4 +1,4 @@
-# Blood Wallpaper — Phase 1
+# Blood Wallpaper — Phase 2
 
 Ultra-light native 3D live wallpaper for Windows 10/11. Rust host (Win32 + Direct3D 11) and a
 pure-math scene core written in Blood, joined by a flat C ABI.
@@ -11,7 +11,29 @@ cargo run --release -- --material chrome             # ceramic | chrome | glass 
 cargo run --release -- C:\models\statue.glb --material gold
 ```
 
-Drop a `model.glb` beside the exe (or in `assets/`) and pick **Reload Model** from the tray.
+Drop a `model.glb` beside the exe (or in `assets/`) and pick **Reload** from the tray.
+
+## Phase 2: tray and settings
+
+Tray menu: **Reload Model & Settings · Material ▸ · Pause · Start with Windows · Open Settings · Exit**
+
+`blood-wallpaper.ini` is created beside the exe on first run. Edit it, then choose Reload:
+
+| Key | Default | What it does |
+|---|---|---|
+| `model` | empty | `.glb` path (empty = `model.glb` beside the exe, else torus knot) |
+| `material` | `ceramic` | `ceramic`, `chrome`, `glass`, `gold` (also set from the tray) |
+| `matcap` | empty | your own MatCap image, PNG/JPG (overrides the material's) |
+| `normal_map` | empty | your own tileable normal map, PNG/JPG (GPU-built mips) |
+| `normal_strength` | material | 0 to 1 |
+| `msaa` | `4` | anti-aliasing samples 1/2/4/8, auto-falls back if unsupported |
+| `active_fps` / `idle_fps` | `60` / `30` | cursor-moving vs idle frame rate |
+| `object_size` | `0.45` | object height as a fraction of the primary monitor |
+| `rim_color`, `bg_top`, `bg_bottom` | material | `#RRGGBB` |
+
+Images load through Windows Imaging Component (built into Windows), so no decoder is bundled.
+Free MatCaps: search "matcap library" (e.g. nidorx/matcaps on GitHub); 256 to 1024 px works best.
+On very weak iGPUs at 4K, set `msaa = 2` or `1`.
 Requires the MSVC toolchain (`rustup default stable-x86_64-pc-windows-msvc`).
 Logs go to the debugger (use Sysinternals DebugView).
 
@@ -68,7 +90,10 @@ src/desktop.rs               0x052C WorkerW hook (Win10 + Win11 24H2 layouts)
 src/occlusion.rs             per-monitor coverage + fullscreen-app detection
 src/mesh.rs                  .glb loader + procedural torus knot (14.4k tris)
 src/textures.rs              procedural studio MatCaps + tileable normal map with mips
-src/tray.rs                  Reload Model / Exit
+src/tray.rs                  tray menu
+src/config.rs                blood-wallpaper.ini load/save
+src/imaging.rs               WIC image loading (custom MatCap / normal map)
+src/autostart.rs             Start with Windows (HKCU Run key)
 ```
 
 ## How it stays near 1% CPU

@@ -27,6 +27,21 @@ impl Material {
         }
     }
 
+    pub const ALL: [Material; 4] = [Self::Ceramic, Self::Chrome, Self::Glass, Self::Gold];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Ceramic => "ceramic",
+            Self::Chrome => "chrome",
+            Self::Glass => "glass",
+            Self::Gold => "gold",
+        }
+    }
+
+    pub fn index(self) -> usize {
+        Self::ALL.iter().position(|m| *m == self).unwrap_or(0)
+    }
+
     /// (rim rgb, normal strength, background top, background bottom)
     pub fn palette(self) -> ([f32; 3], f32, [f32; 3], [f32; 3]) {
         match self {

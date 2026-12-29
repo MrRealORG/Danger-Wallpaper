@@ -1,6 +1,7 @@
 //! blood-wallpaper: ultra-light native 3D live wallpaper for Windows 10/11.
 //!
 //! Usage: blood-wallpaper.exe [model.glb] [--material ceramic|chrome|glass|gold]
+//! Settings: blood-wallpaper.ini beside the exe (created on first run; tray > Open Settings).
 //!
 //! Loop design (one thread):
 //! * Visible:  render, then sleep on a high-resolution waitable timer while still waking for
@@ -10,7 +11,10 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod autostart;
+mod config;
 mod desktop;
+mod imaging;
 mod mesh;
 mod occlusion;
 mod renderer;
@@ -18,10 +22,12 @@ mod scene;
 mod textures;
 mod tray;
 
+use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
-use renderer::{Framing, Renderer};
+use config::Settings;
+use renderer::{Framing, Look, Renderer};
 use scene::{FrameInput, FrameUniforms, SceneState};
 use textures::Material;
 
@@ -48,6 +54,15 @@ static SHELL_RESTARTED: AtomicBool = AtomicBool::new(false);
 static OCCLUSION_DIRTY: AtomicBool = AtomicBool::new(true);
 static SESSION_LOCKED: AtomicBool = AtomicBool::new(false);
 static DISPLAY_OFF: AtomicBool = AtomicBool::new(false);
+static USER_PAUSED: AtomicBool = AtomicBool::new(false);
+static TOGGLE_AUTOSTART: AtomicBool = AtomicBool::new(false);
+static OPEN_SETTINGS: AtomicBool = AtomicBool::new(false);
+/// 0 = no request, otherwise Material index + 1.
+static MATERIAL_REQUEST: AtomicU32 = AtomicU32::new(0);
+// Menu check-mark state mirrored by the loop.
+static CUR_MATERIAL: AtomicU32 = AtomicU32::new(0);
+static CUSTOM_MATCAP: AtomicBool = AtomicBool::new(false);
+static AUTOSTART_ON: AtomicBool = AtomicBool::new(false);
 static mut WM_TASKBAR_CREATED: u32 = 0;
 
 const TIMER_OCCLUSION: usize = 1;
@@ -55,8 +70,6 @@ const TIMER_DEBOUNCE: usize = 2;
 const OCCLUSION_POLL_MS: u32 = 1500;
 const OCCLUSION_DEBOUNCE_S: f64 = 0.12;
 
-const ACTIVE_FPS: f64 = 60.0;
-const IDLE_FPS: f64 = 30.0;
 const ACTIVE_HOLD_S: f64 = 1.2;
 
 pub fn log(msg: &str) {
@@ -73,9 +86,26 @@ unsafe extern "system" fn control_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
         tray::WM_TRAY => {
             let ev = (lp.0 & 0xFFFF) as u32;
             if ev == WM_RBUTTONUP || ev == WM_CONTEXTMENU || ev == WM_LBUTTONUP {
-                match tray::show_menu(hwnd) {
+                let st = tray::MenuState {
+                    material: Material::ALL[CUR_MATERIAL.load(Ordering::Relaxed) as usize % Material::ALL.len()],
+                    custom_matcap: CUSTOM_MATCAP.load(Ordering::Relaxed),
+                    autostart: AUTOSTART_ON.load(Ordering::Relaxed),
+                    paused: USER_PAUSED.load(Ordering::Relaxed),
+                };
+                match tray::show_menu(hwnd, &st) {
                     tray::CMD_RELOAD => RELOAD.store(true, Ordering::Relaxed),
                     tray::CMD_EXIT => QUIT.store(true, Ordering::Relaxed),
+                    tray::CMD_AUTOSTART => TOGGLE_AUTOSTART.store(true, Ordering::Relaxed),
+                    tray::CMD_SETTINGS => OPEN_SETTINGS.store(true, Ordering::Relaxed),
+                    tray::CMD_PAUSE => {
+                        let p = !USER_PAUSED.load(Ordering::Relaxed);
+                        USER_PAUSED.store(p, Ordering::Relaxed);
+                        tray::set_paused(hwnd, p);
+                        OCCLUSION_DIRTY.store(true, Ordering::Relaxed);
+                    }
+                    c if (tray::CMD_MATERIAL..tray::CMD_MATERIAL + Material::ALL.len()).contains(&c) => {
+                        MATERIAL_REQUEST.store((c - tray::CMD_MATERIAL) as u32 + 1, Ordering::Relaxed);
+                    }
                     _ => {}
                 }
             }
@@ -178,27 +208,54 @@ fn framing() -> Framing {
     Framing { surface: desktop::virtual_screen(), primary: primary_monitor() }
 }
 
+/// Command-line overrides (this session only; never written to the settings file).
+#[derive(Default)]
 struct Args {
     model: Option<PathBuf>,
-    material: Material,
+    material: Option<Material>,
 }
 
 fn parse_args() -> Args {
-    let mut model = None;
-    let mut material = Material::Ceramic;
+    let mut args = Args::default();
     let mut it = std::env::args().skip(1);
     while let Some(a) = it.next() {
         if a == "--material" {
-            if let Some(m) = it.next().as_deref().and_then(Material::from_arg) {
-                material = m;
-            }
+            args.material = it.next().as_deref().and_then(Material::from_arg).or(args.material);
         } else if let Some(m) = a.strip_prefix("--material=").and_then(Material::from_arg) {
-            material = m;
+            args.material = Some(m);
         } else if a.to_ascii_lowercase().ends_with(".glb") {
-            model = Some(PathBuf::from(a));
+            args.model = Some(PathBuf::from(a));
         }
     }
-    Args { model, material }
+    args
+}
+
+/// Settings file + command-line overrides.
+fn effective_settings(args: &Args) -> Settings {
+    let mut s = Settings::load_or_create();
+    if let Some(m) = &args.model {
+        s.model = Some(m.clone());
+    }
+    if let Some(m) = args.material {
+        s.material = m;
+    }
+    s
+}
+
+fn mirror_menu_state(s: &Settings) {
+    CUR_MATERIAL.store(s.material.index() as u32, Ordering::Relaxed);
+    CUSTOM_MATCAP.store(s.matcap.as_ref().is_some_and(|p| p.is_file()), Ordering::Relaxed);
+}
+
+fn open_settings_file() {
+    let path = config::settings_path();
+    if !path.is_file() {
+        Settings::default().save();
+    }
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+    unsafe {
+        windows::Win32::UI::Shell::ShellExecuteW(None, w!("open"), PCWSTR(wide.as_ptr()), None, None, SW_SHOWNORMAL);
+    }
 }
 
 /// Explicit path, else `model.glb` beside the exe, else `assets/model.glb` in the working dir.
@@ -206,7 +263,7 @@ fn find_model(explicit: &Option<PathBuf>) -> Option<PathBuf> {
     if let Some(p) = explicit {
         return Some(p.clone());
     }
-    let beside = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("model.glb")));
+    let beside = Some(config::exe_dir().join("model.glb"));
     [beside, Some(PathBuf::from("assets").join("model.glb"))]
         .into_iter()
         .flatten()
@@ -291,7 +348,7 @@ fn create_surface_window() -> windows::core::Result<HWND> {
 }
 
 /// Create the surface window, hook it into the desktop, and build the renderer.
-fn build_surface(material: Material, mesh: &mesh::MeshData) -> Option<(HWND, desktop::DesktopHost, Renderer)> {
+fn build_surface(look: &Look, msaa: u32, mesh: &mesh::MeshData) -> Option<(HWND, desktop::DesktopHost, Renderer)> {
     let host = desktop::locate()?;
     let hwnd = create_surface_window().ok()?;
     if let Err(e) = desktop::attach(hwnd, &host) {
@@ -301,9 +358,14 @@ fn build_surface(material: Material, mesh: &mesh::MeshData) -> Option<(HWND, des
         }
         return None;
     }
-    match Renderer::new(hwnd, framing(), material, mesh) {
+    match Renderer::new(hwnd, framing(), look, msaa, mesh) {
         Ok(r) => {
-            log(&format!("renderer ready (flip model: {}, layout: {:?})", r.is_flip_model(), host.layout));
+            log(&format!(
+                "renderer ready (flip model: {}, msaa: {}x, layout: {:?})",
+                r.is_flip_model(),
+                r.msaa(),
+                host.layout
+            ));
             Some((hwnd, host, r))
         }
         Err(e) => {
@@ -341,6 +403,13 @@ fn main() {
 fn run() -> windows::core::Result<()> {
     let args = parse_args();
     enable_eco_qos();
+    unsafe {
+        // WIC (custom images) needs COM on this thread.
+        let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED);
+    }
+    let mut settings = effective_settings(&args);
+    mirror_menu_state(&settings);
+    AUTOSTART_ON.store(autostart::is_enabled(), Ordering::Relaxed);
 
     register_class(w!("BloodWallpaperControl"), Some(control_proc))?;
     register_class(w!("BloodWallpaperSurface"), Some(surface_proc))?;
@@ -381,10 +450,11 @@ fn run() -> windows::core::Result<()> {
         ]
     };
 
-    let mut model_path = find_model(&args.model);
+    let mut model_path = find_model(&settings.model);
     let mut mesh = load_mesh(model_path.as_deref());
+    let mut look = Look::from_settings(&settings);
     let (mut surface, mut host, mut renderer) =
-        build_surface(args.material, &mesh).ok_or_else(|| windows::core::Error::from(E_FAIL))?;
+        build_surface(&look, settings.msaa, &mesh).ok_or_else(|| windows::core::Error::from(E_FAIL))?;
     // CPU-side mesh is only needed again for device-loss rebuilds; keep it (small) and trim pages.
     trim_memory();
 
@@ -411,7 +481,7 @@ fn run() -> windows::core::Result<()> {
     let mut last_move = -10.0f64;
     let mut last_cursor = POINT { x: i32::MIN, y: i32::MIN };
     let mut target = (0.0f32, 0.0f32);
-    let mut interval = 1.0 / IDLE_FPS;
+    let mut interval = 1.0 / settings.idle_fps;
     let mut hidden = false;
     let mut last_check = -1.0f64;
     let mut msg = MSG::default();
@@ -437,7 +507,7 @@ fn run() -> windows::core::Result<()> {
         if SHELL_RESTARTED.swap(false, Ordering::Relaxed) || !unsafe { IsWindow(surface) }.as_bool() {
             tray::add(control);
             let old_surface = surface;
-            match build_surface(args.material, &mesh) {
+            match build_surface(&look, settings.msaa, &mesh) {
                 Some((s, h, r)) => {
                     renderer = r; // old renderer (dead swap chain) is released here
                     surface = s;
@@ -467,14 +537,56 @@ fn run() -> windows::core::Result<()> {
             }
         }
 
-        // ---- reload model from the tray
+        // ---- tray: reload model + settings
         if RELOAD.swap(false, Ordering::Relaxed) {
-            model_path = find_model(&args.model).or(model_path);
+            let old_msaa = settings.msaa;
+            settings = effective_settings(&args);
+            mirror_menu_state(&settings);
+            look = Look::from_settings(&settings);
+            model_path = find_model(&settings.model);
             mesh = load_mesh(model_path.as_deref());
-            if let Err(e) = renderer.upload_mesh(&mesh) {
-                log(&format!("mesh upload failed: {e}"));
+            if settings.msaa != old_msaa {
+                // Sample count lives in the render targets: rebuild the renderer.
+                drop(renderer);
+                renderer = Renderer::new(surface, fr, &look, settings.msaa, &mesh)?;
+            } else {
+                if let Err(e) = renderer.upload_mesh(&mesh) {
+                    log(&format!("mesh upload failed: {e}"));
+                }
+                if let Err(e) = renderer.set_look(&look) {
+                    log(&format!("look update failed: {e}"));
+                }
+            }
+            interval = interval.max(1.0 / settings.active_fps);
+            trim_memory();
+        }
+
+        // ---- tray: material picker (saved to the settings file)
+        let req = MATERIAL_REQUEST.swap(0, Ordering::Relaxed);
+        if req != 0 {
+            settings.material = Material::ALL[(req as usize - 1) % Material::ALL.len()];
+            settings.matcap = None; // choosing a built-in material replaces a custom MatCap
+            let mut saved = Settings::load_or_create();
+            saved.material = settings.material;
+            saved.matcap = None;
+            saved.save();
+            mirror_menu_state(&settings);
+            look = Look::from_settings(&settings);
+            if let Err(e) = renderer.set_look(&look) {
+                log(&format!("material change failed: {e}"));
             }
             trim_memory();
+        }
+
+        // ---- tray: start with Windows / open settings
+        if TOGGLE_AUTOSTART.swap(false, Ordering::Relaxed) {
+            let want = !AUTOSTART_ON.load(Ordering::Relaxed);
+            if autostart::set(want) {
+                AUTOSTART_ON.store(want, Ordering::Relaxed);
+            }
+        }
+        if OPEN_SETTINGS.swap(false, Ordering::Relaxed) {
+            open_settings_file();
         }
 
         // ---- occlusion (event-driven, debounced)
@@ -483,7 +595,8 @@ fn run() -> windows::core::Result<()> {
                 OCCLUSION_DIRTY.store(false, Ordering::Relaxed);
                 last_check = now_s;
                 let ignore = [surface, control, host.parent, host.progman];
-                hidden = SESSION_LOCKED.load(Ordering::Relaxed)
+                hidden = USER_PAUSED.load(Ordering::Relaxed)
+                    || SESSION_LOCKED.load(Ordering::Relaxed)
                     || DISPLAY_OFF.load(Ordering::Relaxed)
                     || occlusion::desktop_hidden(ignore);
             } else {
@@ -547,7 +660,7 @@ fn run() -> windows::core::Result<()> {
         if let Err(e) = renderer.render(&uniforms) {
             log(&format!("device lost ({e}); rebuilding"));
             drop(renderer);
-            match Renderer::new(surface, fr, args.material, &mesh) {
+            match Renderer::new(surface, fr, &look, settings.msaa, &mesh) {
                 Ok(r) => renderer = r,
                 Err(e) => {
                     log(&format!("rebuild failed: {e}"));
@@ -558,7 +671,7 @@ fn run() -> windows::core::Result<()> {
 
         // ---- adaptive FPS: 60 while the cursor moves over the desktop, ease to 30 when idle
         let active = now_s - last_move < ACTIVE_HOLD_S;
-        let goal = if active { 1.0 / ACTIVE_FPS } else { 1.0 / IDLE_FPS };
+        let goal = if active { 1.0 / settings.active_fps } else { 1.0 / settings.idle_fps };
         let ease = if goal < interval { 1.0 } else { (dt * 1.5).min(1.0) }; // snap up, glide down
         interval += (goal - interval) * ease;
 
