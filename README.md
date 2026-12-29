@@ -1,4 +1,4 @@
-# Blood Wallpaper — Phase 2
+# Blood Wallpaper — Phase 3
 
 Ultra-light native 3D live wallpaper for Windows 10/11. Rust host (Win32 + Direct3D 11) and a
 pure-math scene core written in Blood, joined by a flat C ABI.
@@ -13,14 +13,36 @@ cargo run --release -- C:\models\statue.glb --material gold
 
 Drop a `model.glb` beside the exe (or in `assets/`) and pick **Reload** from the tray.
 
+## Phase 3: Moonlit Mountains
+
+`scene = landscape` (the new default) renders ridged mountain ranges with snow on the high
+ridges, layered atmospheric fog, a cratered gibbous moon with a soft halo, and twinkling stars.
+Still one draw call: terrain (~100k triangles), moon and sky share one buffer and one shader.
+
+- **Mouse parallax:** the camera follows your cursor on a heavy spring. Near hills slide more
+  than distant peaks and the moon barely moves, so it reads as real depth. The moon halo
+  brightens while the cursor moves.
+- **Auto-fit:** vertical field of view is fixed and the width follows your screen, so 4:3, 16:9,
+  21:9 and 32:9 fill edge to edge. Portrait and near-square screens get a taller view. It
+  re-fits on resolution, DPI and monitor changes, and spans multi-monitor setups as one panorama.
+- **Big models:** `scene = object` with any `.glb`. The soft budget is now 250k triangles.
+- **Settings auto-apply:** save `blood-wallpaper.ini` in any editor and it applies instantly
+  (kernel change notification, zero cost while idle).
+- **Battery aware:** on battery or Battery Saver, FPS caps at 30 active and 20 idle.
+- **Fades:** smooth fade-in on start and on scene or material switches.
+- **Tray icon:** a tiny sphere rendered from your current material.
+- **Parity test:** `blood test .` (or `--engine vm`) checks the Blood core matches the Rust
+  fallback over 240 frames for both scenes.
+
 ## Phase 2: tray and settings
 
-Tray menu: **Reload Model & Settings · Material ▸ · Pause · Start with Windows · Open Settings · Exit**
+Tray menu: **Reload Model & Settings · Scene ▸ · Material ▸ · Pause · Start with Windows · Open Settings · Exit**
 
 `blood-wallpaper.ini` is created beside the exe on first run. Edit it, then choose Reload:
 
 | Key | Default | What it does |
 |---|---|---|
+| `scene` | `landscape` | `landscape` (mountains + moon) or `object` |
 | `model` | empty | `.glb` path (empty = `model.glb` beside the exe, else torus knot) |
 | `material` | `ceramic` | `ceramic`, `chrome`, `glass`, `gold` (also set from the tray) |
 | `matcap` | empty | your own MatCap image, PNG/JPG (overrides the material's) |
@@ -69,7 +91,8 @@ $env:BLOOD_LINK_KIND="dylib"; cargo run --release --features blood_core
 typedef struct { float time, dt, mouse_x, mouse_y; } FrameInput;           // 16 B
 typedef struct { float px, py, vx, vy; } SceneState;                          // 16 B, caller-owned
 typedef struct { float model_matrix[16]; float fresnel_power, morph_factor, _pad[2]; } FrameUniforms; // 80 B
-void blood_step_scene(const FrameInput*, SceneState*, FrameUniforms*);
+void blood_step_scene(const FrameInput*, SceneState*, FrameUniforms*);      // floating object
+void blood_step_landscape(const FrameInput*, SceneState*, FrameUniforms*);  // camera parallax
 ```
 
 One change from the original spec: Blood exports can't keep mutable globals, so the spring
@@ -81,14 +104,15 @@ zero allocation on both sides.
 ```
 Cargo.toml / build.rs        feature `blood_core` links scene_core.lib, otherwise Rust fallback
 blood/package.blood          Blood package manifest (FFI symbol allow-list)
-blood/scene_core.blood       Blood scene core (spring-damper, orbit, model matrix)
+blood/scene_core.blood       Blood scene core (object motion + landscape parallax)
+blood/scene_core_test.blood  Blood vs Rust parity tests
 shaders/wallpaper.hlsl       the only shader: VS + PS, compiled at startup (vs_4_0 / ps_4_0)
 src/main.rs                  windows, message loop, pacing, pause logic
 src/scene.rs                 FFI types + identical Rust fallback
 src/renderer.rs              D3D11 device, swap chain, one draw call
 src/desktop.rs               0x052C WorkerW hook (Win10 + Win11 24H2 layouts)
 src/occlusion.rs             per-monitor coverage + fullscreen-app detection
-src/mesh.rs                  .glb loader + procedural torus knot (14.4k tris)
+src/mesh.rs                  .glb loader, torus knot, procedural mountains + moon
 src/textures.rs              procedural studio MatCaps + tileable normal map with mips
 src/tray.rs                  tray menu
 src/config.rs                blood-wallpaper.ini load/save

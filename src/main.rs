@@ -28,7 +28,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use config::Settings;
 use renderer::{Framing, Look, Renderer};
-use scene::{FrameInput, FrameUniforms, SceneState};
+use scene::{FrameInput, FrameUniforms, Mode, SceneState};
 use textures::Material;
 
 use windows::core::{w, PCWSTR};
@@ -63,6 +63,10 @@ static MATERIAL_REQUEST: AtomicU32 = AtomicU32::new(0);
 static CUR_MATERIAL: AtomicU32 = AtomicU32::new(0);
 static CUSTOM_MATCAP: AtomicBool = AtomicBool::new(false);
 static AUTOSTART_ON: AtomicBool = AtomicBool::new(false);
+/// 0 = no request, 1 = landscape, 2 = object.
+static SCENE_REQUEST: AtomicU32 = AtomicU32::new(0);
+static CUR_SCENE_LANDSCAPE: AtomicBool = AtomicBool::new(true);
+static ON_BATTERY: AtomicBool = AtomicBool::new(false);
 static mut WM_TASKBAR_CREATED: u32 = 0;
 
 const TIMER_OCCLUSION: usize = 1;
@@ -71,6 +75,10 @@ const OCCLUSION_POLL_MS: u32 = 1500;
 const OCCLUSION_DEBOUNCE_S: f64 = 0.12;
 
 const ACTIVE_HOLD_S: f64 = 1.2;
+const FADE_IN_S: f64 = 1.4;
+/// Frame-rate caps while running on battery or with Battery Saver on.
+const BATTERY_ACTIVE_FPS: f64 = 30.0;
+const BATTERY_IDLE_FPS: f64 = 20.0;
 
 pub fn log(msg: &str) {
     let mut wide: Vec<u16> = "[blood-wallpaper] ".encode_utf16().collect();
@@ -91,6 +99,7 @@ unsafe extern "system" fn control_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
                     custom_matcap: CUSTOM_MATCAP.load(Ordering::Relaxed),
                     autostart: AUTOSTART_ON.load(Ordering::Relaxed),
                     paused: USER_PAUSED.load(Ordering::Relaxed),
+                    landscape: CUR_SCENE_LANDSCAPE.load(Ordering::Relaxed),
                 };
                 match tray::show_menu(hwnd, &st) {
                     tray::CMD_RELOAD => RELOAD.store(true, Ordering::Relaxed),
@@ -103,6 +112,8 @@ unsafe extern "system" fn control_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
                         tray::set_paused(hwnd, p);
                         OCCLUSION_DIRTY.store(true, Ordering::Relaxed);
                     }
+                    tray::CMD_SCENE_LANDSCAPE => SCENE_REQUEST.store(1, Ordering::Relaxed),
+                    tray::CMD_SCENE_OBJECT => SCENE_REQUEST.store(2, Ordering::Relaxed),
                     c if (tray::CMD_MATERIAL..tray::CMD_MATERIAL + Material::ALL.len()).contains(&c) => {
                         MATERIAL_REQUEST.store((c - tray::CMD_MATERIAL) as u32 + 1, Ordering::Relaxed);
                     }
@@ -133,6 +144,9 @@ unsafe extern "system" fn control_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
             LRESULT(0)
         }
         WM_POWERBROADCAST => {
+            if wp.0 as u32 == PBT_APMPOWERSTATUSCHANGE {
+                refresh_battery();
+            }
             if wp.0 as u32 == PBT_POWERSETTINGCHANGE && lp.0 != 0 {
                 let setting = &*(lp.0 as *const windows::Win32::System::Power::POWERBROADCAST_SETTING);
                 if setting.PowerSetting == GUID_CONSOLE_DISPLAY_STATE {
@@ -242,7 +256,36 @@ fn effective_settings(args: &Args) -> Settings {
     s
 }
 
+fn refresh_battery() {
+    let mut st = windows::Win32::System::Power::SYSTEM_POWER_STATUS::default();
+    if unsafe { windows::Win32::System::Power::GetSystemPowerStatus(&mut st) }.is_ok() {
+        // ACLineStatus 0 = on battery; SystemStatusFlag 1 = Battery Saver on.
+        ON_BATTERY.store(st.ACLineStatus == 0 || st.SystemStatusFlag == 1, Ordering::Relaxed);
+    }
+}
+
+fn file_stamp(path: &Path) -> Option<std::time::SystemTime> {
+    std::fs::metadata(path).and_then(|m| m.modified()).ok()
+}
+
+/// Geometry for the current settings: landscape, the user's .glb, or the torus knot.
+fn build_mesh(s: &Settings) -> (Option<PathBuf>, mesh::MeshData) {
+    match s.scene {
+        Mode::Landscape => {
+            let m = mesh::landscape();
+            log(&format!("landscape ready ({} triangles)", m.mesh_index_count / 3));
+            (None, m)
+        }
+        Mode::Object => {
+            let path = find_model(&s.model);
+            let m = load_mesh(path.as_deref());
+            (path, m)
+        }
+    }
+}
+
 fn mirror_menu_state(s: &Settings) {
+    CUR_SCENE_LANDSCAPE.store(s.scene == Mode::Landscape, Ordering::Relaxed);
     CUR_MATERIAL.store(s.material.index() as u32, Ordering::Relaxed);
     CUSTOM_MATCAP.store(s.matcap.as_ref().is_some_and(|p| p.is_file()), Ordering::Relaxed);
 }
@@ -410,6 +453,7 @@ fn run() -> windows::core::Result<()> {
     let mut settings = effective_settings(&args);
     mirror_menu_state(&settings);
     AUTOSTART_ON.store(autostart::is_enabled(), Ordering::Relaxed);
+    refresh_battery();
 
     register_class(w!("BloodWallpaperControl"), Some(control_proc))?;
     register_class(w!("BloodWallpaperSurface"), Some(surface_proc))?;
@@ -434,6 +478,7 @@ fn run() -> windows::core::Result<()> {
             None,
         )?
     };
+    tray::set_icon_material(settings.material);
     tray::add(control);
     unsafe {
         let _ = WTSRegisterSessionNotification(control, NOTIFY_FOR_THIS_SESSION);
@@ -450,8 +495,7 @@ fn run() -> windows::core::Result<()> {
         ]
     };
 
-    let mut model_path = find_model(&settings.model);
-    let mut mesh = load_mesh(model_path.as_deref());
+    let (mut model_path, mut mesh) = build_mesh(&settings);
     let mut look = Look::from_settings(&settings);
     let (mut surface, mut host, mut renderer) =
         build_surface(&look, settings.msaa, &mesh).ok_or_else(|| windows::core::Error::from(E_FAIL))?;
@@ -470,6 +514,20 @@ fn run() -> windows::core::Result<()> {
     }
     let freq = freq as f64;
 
+    // Settings auto-apply: wake when anything in the exe folder is written, then compare the
+    // ini's timestamp. A kernel change notification, so it costs nothing while idle.
+    let settings_file = config::settings_path();
+    let mut settings_stamp = file_stamp(&settings_file);
+    let watch_dir: Vec<u16> = config::exe_dir().as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+    let watch = unsafe {
+        windows::Win32::Storage::FileSystem::FindFirstChangeNotificationW(
+            PCWSTR(watch_dir.as_ptr()),
+            false,
+            windows::Win32::Storage::FileSystem::FILE_NOTIFY_CHANGE_LAST_WRITE,
+        )
+        .ok()
+    };
+
     let mut state = SceneState::default();
     let mut uniforms = FrameUniforms::default();
     let mut input = FrameInput::default();
@@ -486,6 +544,7 @@ fn run() -> windows::core::Result<()> {
     let mut last_check = -1.0f64;
     let mut msg = MSG::default();
     let mut next_due = 0i64;
+    let mut fade = 0.0f64;
 
     'main: loop {
         // ---- drain the message queue
@@ -537,14 +596,37 @@ fn run() -> windows::core::Result<()> {
             }
         }
 
+        // ---- settings file saved in an editor: apply automatically
+        if let Some(h) = watch {
+            if unsafe { windows::Win32::System::Threading::WaitForSingleObject(h, 0) } == WAIT_OBJECT_0 {
+                unsafe {
+                    let _ = windows::Win32::Storage::FileSystem::FindNextChangeNotification(h);
+                }
+                let stamp = file_stamp(&settings_file);
+                if stamp.is_some() && stamp != settings_stamp {
+                    settings_stamp = stamp;
+                    RELOAD.store(true, Ordering::Relaxed);
+                }
+            }
+        }
+
         // ---- tray: reload model + settings
         if RELOAD.swap(false, Ordering::Relaxed) {
             let old_msaa = settings.msaa;
+            let old_scene = settings.scene;
             settings = effective_settings(&args);
+            settings_stamp = file_stamp(&settings_file);
             mirror_menu_state(&settings);
+            tray::set_icon_material(settings.material);
+            tray::refresh(control);
             look = Look::from_settings(&settings);
-            model_path = find_model(&settings.model);
-            mesh = load_mesh(model_path.as_deref());
+            let built = build_mesh(&settings);
+            model_path = built.0.or(model_path);
+            mesh = built.1;
+            if settings.scene != old_scene {
+                state = SceneState::default();
+                fade = 0.0;
+            }
             if settings.msaa != old_msaa {
                 // Sample count lives in the render targets: rebuild the renderer.
                 drop(renderer);
@@ -570,12 +652,43 @@ fn run() -> windows::core::Result<()> {
             saved.material = settings.material;
             saved.matcap = None;
             saved.save();
+            settings_stamp = file_stamp(&settings_file);
             mirror_menu_state(&settings);
+            tray::set_icon_material(settings.material);
+            tray::refresh(control);
+            fade = fade.min(0.35);
             look = Look::from_settings(&settings);
             if let Err(e) = renderer.set_look(&look) {
                 log(&format!("material change failed: {e}"));
             }
             trim_memory();
+        }
+
+        // ---- tray: scene picker (saved to the settings file)
+        let sreq = SCENE_REQUEST.swap(0, Ordering::Relaxed);
+        if sreq != 0 {
+            let want = if sreq == 1 { Mode::Landscape } else { Mode::Object };
+            if want != settings.scene {
+                settings.scene = want;
+                let mut saved = Settings::load_or_create();
+                saved.scene = want;
+                saved.save();
+                settings_stamp = file_stamp(&settings_file);
+                mirror_menu_state(&settings);
+                look = Look::from_settings(&settings);
+                let built = build_mesh(&settings);
+                model_path = built.0.or(model_path);
+                mesh = built.1;
+                if let Err(e) = renderer.upload_mesh(&mesh) {
+                    log(&format!("mesh upload failed: {e}"));
+                }
+                if let Err(e) = renderer.set_look(&look) {
+                    log(&format!("scene change failed: {e}"));
+                }
+                state = SceneState::default();
+                fade = 0.0;
+                trim_memory();
+            }
         }
 
         // ---- tray: start with Windows / open settings
@@ -607,9 +720,17 @@ fn run() -> windows::core::Result<()> {
         }
 
         if hidden {
-            // 0% CPU / GPU: block until any message (WinEvent, timer, tray, broadcast).
+            // 0% CPU / GPU: block until any message (WinEvent, timer, tray, broadcast) or a
+            // settings-file write.
             unsafe {
-                let _ = WaitMessage();
+                match watch {
+                    Some(h) => {
+                        let _ = MsgWaitForMultipleObjectsEx(Some(&[h]), INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+                    }
+                    None => {
+                        let _ = WaitMessage();
+                    }
+                }
             }
             last = qpc(); // no time jump when we resume
             continue;
@@ -623,7 +744,14 @@ fn run() -> windows::core::Result<()> {
                 let due = -((wait * 10_000_000.0) as i64); // relative, 100 ns units
                 unsafe {
                     if SetWaitableTimer(timer, &due, 0, None, None, false).is_ok() {
-                        let _ = MsgWaitForMultipleObjectsEx(Some(&[timer]), INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+                        match watch {
+                            Some(h) => {
+                                let _ = MsgWaitForMultipleObjectsEx(Some(&[timer, h]), INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+                            }
+                            None => {
+                                let _ = MsgWaitForMultipleObjectsEx(Some(&[timer]), INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+                            }
+                        }
                     }
                 }
                 continue;
@@ -655,7 +783,10 @@ fn run() -> windows::core::Result<()> {
         input.dt = dt as f32;
         input.mouse_x = target.0;
         input.mouse_y = target.1;
-        scene::step(&input, &mut state, &mut uniforms);
+        scene::step(settings.scene, &input, &mut state, &mut uniforms);
+        fade = (fade + dt / FADE_IN_S).min(1.0);
+        let f = fade as f32;
+        uniforms._pad[0] = f * f * (3.0 - 2.0 * f); // smoothstep fade-in
 
         if let Err(e) = renderer.render(&uniforms) {
             log(&format!("device lost ({e}); rebuilding"));
@@ -671,7 +802,12 @@ fn run() -> windows::core::Result<()> {
 
         // ---- adaptive FPS: 60 while the cursor moves over the desktop, ease to 30 when idle
         let active = now_s - last_move < ACTIVE_HOLD_S;
-        let goal = if active { 1.0 / settings.active_fps } else { 1.0 / settings.idle_fps };
+        let (mut fps_active, mut fps_idle) = (settings.active_fps, settings.idle_fps);
+        if ON_BATTERY.load(Ordering::Relaxed) {
+            fps_active = fps_active.min(BATTERY_ACTIVE_FPS);
+            fps_idle = fps_idle.min(BATTERY_IDLE_FPS);
+        }
+        let goal = if active { 1.0 / fps_active } else { 1.0 / fps_idle };
         let ease = if goal < interval { 1.0 } else { (dt * 1.5).min(1.0) }; // snap up, glide down
         interval += (goal - interval) * ease;
 
@@ -687,6 +823,9 @@ fn run() -> windows::core::Result<()> {
         }
         let _ = KillTimer(control, TIMER_OCCLUSION);
         let _ = CloseHandle(timer);
+        if let Some(h) = watch {
+            let _ = windows::Win32::Storage::FileSystem::FindCloseChangeNotification(h);
+        }
     }
     tray::remove(control);
     drop(renderer);

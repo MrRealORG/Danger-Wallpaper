@@ -56,13 +56,28 @@ const _: () = assert!(core::mem::size_of::<SceneState>() == 16);
 #[cfg(feature = "blood_core")]
 extern "C" {
     fn blood_step_scene(input: *const FrameInput, state: *mut SceneState, out: *mut FrameUniforms);
+    fn blood_step_landscape(input: *const FrameInput, state: *mut SceneState, out: *mut FrameUniforms);
+}
+
+/// Which motion model drives the frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    /// Floating hero object: spin, wobble, cursor tilt with inertia.
+    Object,
+    /// Landscape: camera parallax (near peaks slide more than the distant moon).
+    Landscape,
 }
 
 /// Safe wrapper used by the render loop.
 #[inline]
-pub fn step(input: &FrameInput, state: &mut SceneState, out: &mut FrameUniforms) {
+pub fn step(mode: Mode, input: &FrameInput, state: &mut SceneState, out: &mut FrameUniforms) {
     // SAFETY: all three pointers come from live references with C layout.
-    unsafe { blood_step_scene(input, state, out) }
+    unsafe {
+        match mode {
+            Mode::Object => blood_step_scene(input, state, out),
+            Mode::Landscape => blood_step_landscape(input, state, out),
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -82,6 +97,21 @@ pub unsafe extern "C" fn blood_step_scene(
     let inp = &*input;
     let st = &mut *state;
     *out = fallback::step_scene(inp, st);
+}
+
+#[cfg(not(feature = "blood_core"))]
+#[no_mangle]
+pub unsafe extern "C" fn blood_step_landscape(
+    input: *const FrameInput,
+    state: *mut SceneState,
+    out: *mut FrameUniforms,
+) {
+    if input.is_null() || state.is_null() || out.is_null() {
+        return;
+    }
+    let inp = &*input;
+    let st = &mut *state;
+    *out = fallback::step_landscape(inp, st);
 }
 
 #[cfg(not(feature = "blood_core"))]
@@ -177,6 +207,48 @@ mod fallback {
                 tx, ty, tz, 1.0,
             ],
             fresnel_power: fresnel,
+            morph_factor: morph,
+            _pad: [0.0; 2],
+        }
+    }
+
+    /// Camera parallax for the landscape. The camera sits at the world origin; the returned
+    /// matrix moves the world opposite to the camera, so distant geometry shifts less.
+    pub fn step_landscape(inp: &FrameInput, st: &mut SceneState) -> FrameUniforms {
+        let t = inp.time;
+        let dt = inp.dt.clamp(0.0, 0.1);
+        let mx = inp.mouse_x.clamp(-1.0, 1.0);
+        let my = inp.mouse_y.clamp(-1.0, 1.0);
+
+        let omega = 2.6; // heavier, cinematic camera
+        let (px, vx) = spring(st.px, st.vx, mx, omega, dt);
+        let (py, vy) = spring(st.py, st.vy, my, omega, dt);
+        st.px = px;
+        st.vx = vx;
+        st.py = py;
+        st.vy = vy;
+
+        let yaw = -px * 0.035 - vx * 0.012;
+        let pitch = py * 0.02 + (t * 0.11).sin() * 0.003;
+        let roll = vx * 0.006;
+        let r = mul(mul(rot_y(yaw), rot_x(pitch)), rot_z(roll));
+
+        let cam_x = px * 1.6 + (t * 0.045).sin() * 0.5;
+        let cam_y = py * 0.45 + (t * 0.07).sin() * 0.08;
+        let cam_z = (t * 0.03).sin() * 0.6;
+
+        let speed2 = vx * vx + vy * vy;
+        let glow = 1.0 + (speed2 * 0.8).min(0.6);
+        let morph = (t * 0.08).fract();
+
+        FrameUniforms {
+            model_matrix: [
+                r.m00, r.m01, r.m02, 0.0,
+                r.m10, r.m11, r.m12, 0.0,
+                r.m20, r.m21, r.m22, 0.0,
+                -cam_x, -cam_y, -cam_z, 1.0,
+            ],
+            fresnel_power: glow,
             morph_factor: morph,
             _pad: [0.0; 2],
         }

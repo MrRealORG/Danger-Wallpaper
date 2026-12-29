@@ -1,11 +1,13 @@
 //! Notification-area icon and its menu:
-//! Reload · Material ▸ · Pause · Start with Windows · Open Settings · Exit
+//! Reload · Scene ▸ · Material ▸ · Pause · Start with Windows · Open Settings · Exit
+//! The icon itself is a tiny sphere rendered from the current material's MatCap.
 
 use crate::textures::Material;
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::UI::Shell::{Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW};
 use windows::Win32::UI::WindowsAndMessaging::*;
+use std::sync::atomic::{AtomicIsize, Ordering};
 
 pub const WM_TRAY: u32 = WM_APP + 1;
 pub const CMD_RELOAD: usize = 1001;
@@ -13,6 +15,8 @@ pub const CMD_EXIT: usize = 1002;
 pub const CMD_AUTOSTART: usize = 1003;
 pub const CMD_SETTINGS: usize = 1004;
 pub const CMD_PAUSE: usize = 1005;
+pub const CMD_SCENE_LANDSCAPE: usize = 1006;
+pub const CMD_SCENE_OBJECT: usize = 1007;
 /// CMD_MATERIAL + Material::index()
 pub const CMD_MATERIAL: usize = 1100;
 const TRAY_ID: u32 = 1;
@@ -23,6 +27,81 @@ pub struct MenuState {
     pub custom_matcap: bool,
     pub autostart: bool,
     pub paused: bool,
+    pub landscape: bool,
+}
+
+/// Current tray icon (HICON as isize); 0 = stock application icon.
+static ICON: AtomicIsize = AtomicIsize::new(0);
+
+/// Render a 32x32 sphere from the material's MatCap and make it the tray icon.
+pub fn set_icon_material(material: Material) {
+    const N: usize = 32;
+    let src = crate::textures::build_matcap(material);
+    let sn = crate::textures::MATCAP_SIZE as usize;
+    let step = sn / N;
+    let mut bgra = vec![0u8; N * N * 4];
+    for y in 0..N {
+        for x in 0..N {
+            // Box-filter the MatCap down, then cut a soft circle with alpha.
+            let mut acc = [0u32; 3];
+            for oy in 0..step {
+                for ox in 0..step {
+                    let i = ((y * step + oy) * sn + (x * step + ox)) * 4;
+                    acc[0] += src[i] as u32;
+                    acc[1] += src[i + 1] as u32;
+                    acc[2] += src[i + 2] as u32;
+                }
+            }
+            let n = (step * step) as u32;
+            let fx = (x as f32 + 0.5) / N as f32 * 2.0 - 1.0;
+            let fy = (y as f32 + 0.5) / N as f32 * 2.0 - 1.0;
+            let r = (fx * fx + fy * fy).sqrt();
+            let a = ((1.0 - r) * N as f32 * 0.5 + 0.5).clamp(0.0, 1.0);
+            let o = (y * N + x) * 4;
+            // Premultiplied BGRA for CreateIcon's 32-bpp colour plane.
+            bgra[o] = ((acc[2] / n) as f32 * a) as u8;
+            bgra[o + 1] = ((acc[1] / n) as f32 * a) as u8;
+            bgra[o + 2] = ((acc[0] / n) as f32 * a) as u8;
+            bgra[o + 3] = (a * 255.0) as u8;
+        }
+    }
+    let and_mask = [0u8; N * N / 8];
+    let icon = unsafe {
+        CreateIcon(
+            None,
+            N as i32,
+            N as i32,
+            1,
+            32,
+            and_mask.as_ptr(),
+            bgra.as_ptr(),
+        )
+    };
+    if let Ok(h) = icon {
+        let old = ICON.swap(h.0 as isize, Ordering::Relaxed);
+        if old != 0 {
+            unsafe {
+                let _ = DestroyIcon(HICON(old as *mut core::ffi::c_void));
+            }
+        }
+    }
+}
+
+fn current_icon() -> HICON {
+    let h = ICON.load(Ordering::Relaxed);
+    if h != 0 {
+        HICON(h as *mut core::ffi::c_void)
+    } else {
+        unsafe { LoadIconW(None, IDI_APPLICATION).unwrap_or_default() }
+    }
+}
+
+/// Push the current icon to the shell.
+pub fn refresh(hwnd: HWND) {
+    let nid = data(hwnd, false);
+    unsafe {
+        let _ = Shell_NotifyIconW(NIM_MODIFY, &nid);
+    }
 }
 
 fn data(hwnd: HWND, paused: bool) -> NOTIFYICONDATAW {
@@ -34,7 +113,7 @@ fn data(hwnd: HWND, paused: bool) -> NOTIFYICONDATAW {
         uCallbackMessage: WM_TRAY,
         ..Default::default()
     };
-    nid.hIcon = unsafe { LoadIconW(None, IDI_APPLICATION).unwrap_or_default() };
+    nid.hIcon = current_icon();
     let label = if paused { "Blood Wallpaper (paused)" } else { "Blood Wallpaper" };
     let tip: Vec<u16> = label.encode_utf16().collect();
     let n = tip.len().min(nid.szTip.len() - 1);
@@ -89,7 +168,17 @@ pub fn show_menu(hwnd: HWND, st: &MenuState) -> usize {
             let _ = AppendMenuW(materials, MF_STRING | MF_CHECKED | MF_GRAYED, 0, w!("Custom MatCap (settings)"));
         }
 
+        let Ok(scenes) = CreatePopupMenu() else {
+            let _ = DestroyMenu(materials);
+            let _ = DestroyMenu(menu);
+            return 0;
+        };
+        let radio = MENU_ITEM_FLAGS(MFT_RADIOCHECK.0);
+        let _ = AppendMenuW(scenes, check(st.landscape) | radio, CMD_SCENE_LANDSCAPE, w!("Moonlit Mountains"));
+        let _ = AppendMenuW(scenes, check(!st.landscape) | radio, CMD_SCENE_OBJECT, w!("Floating Object / Model"));
+
         let _ = AppendMenuW(menu, MF_STRING, CMD_RELOAD, w!("Reload Model && Settings"));
+        let _ = AppendMenuW(menu, MF_POPUP, scenes.0 as usize, w!("Scene"));
         let _ = AppendMenuW(menu, MF_POPUP, materials.0 as usize, w!("Material"));
         let _ = AppendMenuW(menu, check(st.paused), CMD_PAUSE, w!("Pause"));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());

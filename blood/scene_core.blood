@@ -154,3 +154,46 @@ pub fn blood_step_scene(input: FrameInput, mut state: SceneState, mut out: Frame
         pad1: 0.0,
     }
 }
+
+/// Camera parallax for the landscape. The camera sits at the world origin; the returned
+/// matrix moves the world opposite to the camera, so distant geometry shifts less.
+@export("blood_step_landscape")
+pub fn blood_step_landscape(input: FrameInput, mut state: SceneState, mut out: FrameUniforms) {
+    let t: f32 = input.time
+    let dt: f32 = input.dt.clamp(0.0, 0.1)
+    let mx: f32 = input.mouse_x.clamp(-1.0, 1.0)
+    let my: f32 = input.mouse_y.clamp(-1.0, 1.0)
+
+    let omega: f32 = 2.6
+    let sx: Spring = spring(state.px, state.vx, mx, omega, dt)
+    let sy: Spring = spring(state.py, state.vy, my, omega, dt)
+    let px: f32 = sx.x
+    let vx: f32 = sx.v
+    let py: f32 = sy.x
+    let vy: f32 = sy.v
+    state = SceneState { px: px, py: py, vx: vx, vy: vy }
+
+    let yaw: f32 = -px * 0.035 - vx * 0.012
+    let pitch: f32 = py * 0.02 + (t * 0.11).sin() * 0.003
+    let roll: f32 = vx * 0.006
+    let r: M3 = mul(mul(rot_y(yaw), rot_x(pitch)), rot_z(roll))
+
+    let cam_x: f32 = px * 1.6 + (t * 0.045).sin() * 0.5
+    let cam_y: f32 = py * 0.45 + (t * 0.07).sin() * 0.08
+    let cam_z: f32 = (t * 0.03).sin() * 0.6
+
+    let speed2: f32 = vx * vx + vy * vy
+    let glow: f32 = 1.0 + (speed2 * 0.8).min(0.6)
+    let morph: f32 = (t * 0.08).fract()
+
+    out = FrameUniforms {
+        m0: r.m00, m1: r.m01, m2: r.m02, m3: 0.0,
+        m4: r.m10, m5: r.m11, m6: r.m12, m7: 0.0,
+        m8: r.m20, m9: r.m21, m10: r.m22, m11: 0.0,
+        m12: -cam_x, m13: -cam_y, m14: -cam_z, m15: 1.0,
+        fresnel_power: glow,
+        morph_factor: morph,
+        pad0: 0.0,
+        pad1: 0.0,
+    }
+}

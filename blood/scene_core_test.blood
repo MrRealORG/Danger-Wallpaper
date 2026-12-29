@@ -1,0 +1,72 @@
+/// Parity test: the Blood core must match the Rust fallback (src/scene.rs).
+/// Expected values were produced by the Rust fallback for the same 240-frame input script.
+/// Run: blood test .      (or: blood test . --engine vm  when no C toolchain is installed)
+namespace scene_core
+
+fn near(a: f32, b: f32) -> bool {
+    let d: f32 = a - b
+    d < 0.0005 && d > -0.0005
+}
+
+test "matches the Rust fallback after 240 frames" {
+    let st: SceneState = SceneState { px: 0.0, py: 0.0, vx: 0.0, vy: 0.0 }
+    let out: FrameUniforms = FrameUniforms {
+        m0: 1.0, m1: 0.0, m2: 0.0, m3: 0.0,
+        m4: 0.0, m5: 1.0, m6: 0.0, m7: 0.0,
+        m8: 0.0, m9: 0.0, m10: 1.0, m11: 0.0,
+        m12: 0.0, m13: 0.0, m14: 0.0, m15: 1.0,
+        fresnel_power: 3.0, morph_factor: 0.0, pad0: 0.0, pad1: 0.0,
+    }
+    for i in 0..240 {
+        let t: f32 = i.to_f32() / 60.0
+        let mx: f32 = if i < 120 { 0.8 } else { -0.5 }
+        let my: f32 = if i < 60 { 0.0 } else { 0.6 }
+        let input: FrameInput = FrameInput { time: t, dt: 1.0 / 60.0, mouse_x: mx, mouse_y: my }
+        blood_step_scene(input, mut st, mut out)
+    }
+    assert near(st.px, -0.49839595)
+    assert near(st.py, 0.59998816)
+    assert near(st.vx, -0.006496522)
+    assert near(out.m0, 0.89572984)
+    assert near(out.m1, -0.030763835)
+    assert near(out.m2, -0.42619938)
+    assert near(out.m5, 0.9831977)
+    assert near(out.m8, 0.4263227)
+    assert near(out.m10, 0.8864949)
+    assert near(out.m12, -0.012602847)
+    assert near(out.m13, 0.052460495)
+    assert near(out.m14, 0.016483923)
+    assert near(out.m15, 1.0)
+    assert near(out.fresnel_power, 3.5194316)
+    assert near(out.morph_factor, 0.31866667)
+}
+
+test "landscape matches the Rust fallback after 240 frames" {
+    let st: SceneState = SceneState { px: 0.0, py: 0.0, vx: 0.0, vy: 0.0 }
+    let out: FrameUniforms = FrameUniforms {
+        m0: 1.0, m1: 0.0, m2: 0.0, m3: 0.0,
+        m4: 0.0, m5: 1.0, m6: 0.0, m7: 0.0,
+        m8: 0.0, m9: 0.0, m10: 1.0, m11: 0.0,
+        m12: 0.0, m13: 0.0, m14: 0.0, m15: 1.0,
+        fresnel_power: 1.0, morph_factor: 0.0, pad0: 0.0, pad1: 0.0,
+    }
+    for i in 0..240 {
+        let t: f32 = i.to_f32() / 60.0
+        let mx: f32 = if i < 120 { 0.8 } else { -0.5 }
+        let my: f32 = if i < 60 { 0.0 } else { 0.6 }
+        let input: FrameInput = FrameInput { time: t, dt: 1.0 / 60.0, mouse_x: mx, mouse_y: my }
+        blood_step_landscape(input, mut st, mut out)
+    }
+    assert near(st.px, -0.455814)
+    assert near(st.py, 0.5978367)
+    assert near(st.vx, -0.09630082)
+    assert near(out.m0, 0.9998536)
+    assert near(out.m2, -0.017106768)
+    assert near(out.m6, 0.0132291885)
+    assert near(out.m8, 0.01710062)
+    assert near(out.m12, 0.64015657)
+    assert near(out.m13, -0.29104522)
+    assert near(out.m14, -0.07152948)
+    assert near(out.fresnel_power, 1.007439)
+    assert near(out.morph_factor, 0.31866667)
+}

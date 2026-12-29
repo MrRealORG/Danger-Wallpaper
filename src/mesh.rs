@@ -4,7 +4,17 @@
 
 use std::path::Path;
 
-pub const MAX_TRIANGLES: usize = 15_000;
+/// Soft budget for loaded models. Big models still render; this only logs a warning.
+/// A modern iGPU draws ~250k triangles at 60 FPS for a fraction of its budget.
+pub const MAX_TRIANGLES: usize = 250_000;
+
+/// Landscape layout (world units, camera at the origin looking +Z, Y up).
+pub const EYE_HEIGHT: f32 = 4.5;
+pub const TERRAIN_FAR: f32 = 150.0;
+pub const MOON_POS: [f32; 3] = [-30.0, 72.0, 240.0];
+pub const MOON_RADIUS: f32 = 12.0;
+/// Vertices whose uv.x is beyond this belong to the moon (shader material tag).
+pub const MOON_UV_TAG: f32 = 100.0;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
@@ -111,6 +121,147 @@ pub fn torus_knot() -> MeshData {
     }
 
     finish(vertices, indices, true)
+}
+
+// ----------------------------------------------------------------------------- landscape
+
+fn hash2(x: i32, y: i32) -> f32 {
+    let mut h = (x as u32).wrapping_mul(0x8da6_b343) ^ (y as u32).wrapping_mul(0xd816_3841) ^ 0x2545_f491;
+    h = (h ^ (h >> 13)).wrapping_mul(0x5bd1_e995);
+    h ^= h >> 15;
+    (h & 0x00ff_ffff) as f32 / 16_777_215.0
+}
+
+fn value_noise(x: f32, y: f32) -> f32 {
+    let xi = x.floor() as i32;
+    let yi = y.floor() as i32;
+    let xf = x - xi as f32;
+    let yf = y - yi as f32;
+    let u = xf * xf * xf * (xf * (xf * 6.0 - 15.0) + 10.0);
+    let v = yf * yf * yf * (yf * (yf * 6.0 - 15.0) + 10.0);
+    let a = hash2(xi, yi);
+    let b = hash2(xi + 1, yi);
+    let c = hash2(xi, yi + 1);
+    let d = hash2(xi + 1, yi + 1);
+    a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v
+}
+
+/// Ridged multifractal: sharp crests, eroded-looking valleys. `min_period` (in noise units)
+/// fades out octaves finer than the mesh can carry, so wide ultrawide edges don't alias.
+fn ridged(x: f32, z: f32, min_period: f32) -> f32 {
+    let mut sum = 0.0;
+    let mut amp = 0.5;
+    let mut freq = 1.0;
+    let mut weight = 1.0f32;
+    for _ in 0..6 {
+        let keep = smooth(min_period * 2.0, min_period * 4.5, 1.0 / freq);
+        if keep <= 0.0 {
+            break;
+        }
+        let n = value_noise(x * freq, z * freq);
+        // Soft |x|: rounds the crest just enough for the mesh to carry it without zig-zags.
+        let c = n * 2.0 - 1.0;
+        let r = 1.0 - (c * c + 0.004).sqrt();
+        let r = r * r * weight;
+        weight = (r * 1.8).clamp(0.0, 1.0);
+        sum += r * amp * keep;
+        freq *= 2.03;
+        amp *= 0.5;
+    }
+    sum
+}
+
+fn smooth(e0: f32, e1: f32, x: f32) -> f32 {
+    let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Terrain height at world (x, z): low foothills near the camera, a big range in the distance,
+/// and a valley that opens toward the moon.
+fn terrain_height(x: f32, z: f32) -> f32 {
+    let far = smooth(6.0, 75.0, z);
+    let amp = 1.4 + far * 30.0;
+    let valley = 1.0 - 0.55 * (-((x + z * 0.08) * (x + z * 0.08)) / (40.0 + z * 6.0)).exp() * (1.0 - far * 0.6);
+    // Grid spacing across the fan at this depth (see `landscape`), in noise units.
+    let spacing = 2.0 * (z * FAN + 4.0) / NU as f32 * 0.022;
+    let h = ridged(x * 0.022 + 3.7, z * 0.022 + 1.3, spacing) * amp * valley;
+    let near = 1.0 - far;
+    let foothills = ((value_noise(x * 0.11, z * 0.11) - 0.5) * 3.2 + (value_noise(x * 0.37, z * 0.37) - 0.5) * 0.8) * near;
+    // Fall away at the far edge so the fog swallows a smooth silhouette, not a cut.
+    let edge = 1.0 - smooth(TERRAIN_FAR - 25.0, TERRAIN_FAR, z) * 0.85;
+    (h + foothills) * edge - EYE_HEIGHT
+}
+
+/// Moonlit mountains + a big moon (~105k triangles). Fan-shaped terrain so every aspect ratio up
+/// to ~3.5:1 (32:9 ultrawide) is filled edge to edge; portrait screens simply see the middle of it.
+const NU: usize = 300; // vertices across
+const NZ: usize = 170; // vertices into the distance
+const FAN: f32 = 1.85; // half-width growth per unit depth (covers ~62 deg each side)
+
+pub fn landscape() -> MeshData {
+    let mut vertices = Vec::with_capacity((NU + 1) * (NZ + 1) + 49 * 25 + 3);
+    let mut indices: Vec<u32> = Vec::with_capacity(NU * NZ * 6 + 48 * 24 * 6 + 3);
+
+    let pos_at = |i: usize, k: usize| -> [f32; 3] {
+        let v = k as f32 / NZ as f32;
+        let z = 2.5 + (TERRAIN_FAR - 2.5) * v.powf(1.7); // denser near the camera
+        let u = i as f32 / NU as f32 * 2.0 - 1.0;
+        let x = u * (z * FAN + 4.0);
+        [x, terrain_height(x, z), z]
+    };
+
+    for k in 0..=NZ {
+        for i in 0..=NU {
+            let p = pos_at(i, k);
+            // Central differences in world space for smooth normals.
+            let e = 0.35 + p[2] * 0.01;
+            let hx = terrain_height(p[0] + e, p[2]) - terrain_height(p[0] - e, p[2]);
+            let hz = terrain_height(p[0], p[2] + e) - terrain_height(p[0], p[2] - e);
+            let n = normalize([-hx, 2.0 * e, -hz]);
+            vertices.push(Vertex { pos: p, normal: n, uv: [p[0] * 0.12, p[2] * 0.12] });
+        }
+    }
+    let row = (NU + 1) as u32;
+    for k in 0..NZ as u32 {
+        for i in 0..NU as u32 {
+            let a = k * row + i;
+            let b = (k + 1) * row + i;
+            indices.extend_from_slice(&[a, b, a + 1, a + 1, b, b + 1]);
+        }
+    }
+
+    // Moon: UV sphere with lat/long UVs (normal map gives it craters), tagged via uv.x.
+    const SLICES: usize = 48;
+    const STACKS: usize = 24;
+    let base = vertices.len() as u32;
+    for st in 0..=STACKS {
+        let phi = st as f32 / STACKS as f32 * std::f32::consts::PI;
+        for sl in 0..=SLICES {
+            let theta = sl as f32 / SLICES as f32 * std::f32::consts::TAU;
+            let n = [phi.sin() * theta.cos(), phi.cos(), phi.sin() * theta.sin()];
+            vertices.push(Vertex {
+                pos: add(MOON_POS, scale(n, MOON_RADIUS)),
+                normal: n,
+                uv: [MOON_UV_TAG + sl as f32 / SLICES as f32 * 2.0, st as f32 / STACKS as f32],
+            });
+        }
+    }
+    let ring = (SLICES + 1) as u32;
+    for st in 0..STACKS as u32 {
+        for sl in 0..SLICES as u32 {
+            let a = base + st * ring + sl;
+            let b = a + ring;
+            indices.extend_from_slice(&[a, b, a + 1, a + 1, b, b + 1]);
+        }
+    }
+
+    let mesh_index_count = indices.len() as u32;
+    let b = vertices.len() as u32;
+    vertices.push(Vertex { pos: [-1.0, -1.0, 0.0], normal: [0.0; 3], uv: [0.0; 2] });
+    vertices.push(Vertex { pos: [3.0, -1.0, 0.0], normal: [0.0; 3], uv: [0.0; 2] });
+    vertices.push(Vertex { pos: [-1.0, 3.0, 0.0], normal: [0.0; 3], uv: [0.0; 2] });
+    indices.extend_from_slice(&[b, b + 1, b + 2]);
+    MeshData { vertices, indices, mesh_index_count }
 }
 
 // ----------------------------------------------------------------------------- glTF

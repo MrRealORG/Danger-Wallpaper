@@ -25,8 +25,11 @@ struct CameraCb {
     bg_bottom: [f32; 4],
     rim_color: [f32; 4],
     screen: [f32; 4],
+    scene: [f32; 4],
+    moon: [f32; 4],
+    sun_dir: [f32; 4],
 }
-const _: () = assert!(core::mem::size_of::<CameraCb>() == 144);
+const _: () = assert!(core::mem::size_of::<CameraCb>() == 192);
 
 /// Where the primary monitor sits inside the virtual screen (pixels), so the object is framed on it.
 #[derive(Clone, Copy, Debug)]
@@ -38,6 +41,7 @@ pub struct Framing {
 /// Everything about how the object looks, taken from the settings file.
 #[derive(Clone, Debug)]
 pub struct Look {
+    pub scene: crate::scene::Mode,
     pub material: Material,
     pub matcap: Option<PathBuf>,
     pub normal_map: Option<PathBuf>,
@@ -51,6 +55,7 @@ pub struct Look {
 impl Look {
     pub fn from_settings(s: &Settings) -> Self {
         Self {
+            scene: s.scene,
             material: s.material,
             matcap: s.matcap.clone(),
             normal_map: s.normal_map.clone(),
@@ -600,43 +605,81 @@ impl Renderer {
         let sw = (surf.right - surf.left).max(1) as f32;
         let sh = (surf.bottom - surf.top).max(1) as f32;
         let ph = (prim.bottom - prim.top).max(1) as f32;
+        let aspect = sw / sh;
 
-        // Object (unit sphere, diameter 2) fills `object_size` of the primary monitor's height.
-        let dist = 7.5f32;
-        let half_h_primary = 1.0 / self.look.object_size.clamp(0.2, 0.9);
-        let half_h = half_h_primary * sh / ph;
-        let ys = dist / half_h;
-        let xs = ys * sh / sw;
-        let (zn, zf) = (dist - 3.0, dist + 3.0);
-        let q = zf / (zf - zn);
+        let cam = match self.look.scene {
+            crate::scene::Mode::Object => {
+                // Object (unit sphere, diameter 2) fills `object_size` of the primary monitor's height.
+                let dist = 7.5f32;
+                let half_h_primary = 1.0 / self.look.object_size.clamp(0.2, 0.9);
+                let half_h = half_h_primary * sh / ph;
+                let ys = dist / half_h;
+                let xs = ys / aspect;
+                let (zn, zf) = (dist - 3.0, dist + 3.0);
+                let q = zf / (zf - zn);
 
-        // Off-centre projection: centre the object on the primary monitor.
-        let pcx = (prim.left + prim.right) as f32 * 0.5 - surf.left as f32;
-        let pcy = (prim.top + prim.bottom) as f32 * 0.5 - surf.top as f32;
-        let ox = (pcx / sw) * 2.0 - 1.0;
-        let oy = 1.0 - (pcy / sh) * 2.0;
+                // Off-centre projection: centre the object on the primary monitor.
+                let pcx = (prim.left + prim.right) as f32 * 0.5 - surf.left as f32;
+                let pcy = (prim.top + prim.bottom) as f32 * 0.5 - surf.top as f32;
+                let ox = (pcx / sw) * 2.0 - 1.0;
+                let oy = 1.0 - (pcy / sh) * 2.0;
 
-        // Row-vector LH: view = translate(0,0,dist); proj with off-centre terms in row 2.
-        // view_proj = V * P.
-        let view_proj = [
-            xs, 0.0, 0.0, 0.0,
-            0.0, ys, 0.0, 0.0,
-            ox, oy, q, 1.0,
-            ox * dist, oy * dist, q * dist - zn * q, dist,
-        ];
-
-        let (rim, nstr, top, bottom) = self.look.material.palette();
-        let rim = self.look.rim_color.unwrap_or(rim);
-        let nstr = self.look.normal_strength.unwrap_or(nstr);
-        let top = self.look.bg_top.unwrap_or(top);
-        let bottom = self.look.bg_bottom.unwrap_or(bottom);
-        let cam = CameraCb {
-            view_proj,
-            eye_pos: [0.0, 0.0, -dist, 0.0],
-            bg_top: [top[0], top[1], top[2], 1.0],
-            bg_bottom: [bottom[0], bottom[1], bottom[2], 1.0],
-            rim_color: [rim[0], rim[1], rim[2], nstr],
-            screen: [sw, sh, 1.0 / sw, 1.0 / sh],
+                // Row-vector LH: view = translate(0,0,dist); view_proj = V * P.
+                let view_proj = [
+                    xs, 0.0, 0.0, 0.0,
+                    0.0, ys, 0.0, 0.0,
+                    ox, oy, q, 1.0,
+                    ox * dist, oy * dist, q * dist - zn * q, dist,
+                ];
+                let (rim, nstr, top, bottom) = self.look.material.palette();
+                CameraCb {
+                    view_proj,
+                    eye_pos: [0.0, 0.0, -dist, 0.0],
+                    bg_top: rgba(self.look.bg_top.unwrap_or(top)),
+                    bg_bottom: rgba(self.look.bg_bottom.unwrap_or(bottom)),
+                    rim_color: with_a(self.look.rim_color.unwrap_or(rim), self.look.normal_strength.unwrap_or(nstr)),
+                    screen: [sw, sh, 1.0 / sw, 1.0 / sh],
+                    scene: [0.0, 1.0e9, 0.0, 0.0],
+                    moon: [0.0; 4],
+                    sun_dir: [0.0, 0.0, 1.0, 0.0],
+                }
+            }
+            crate::scene::Mode::Landscape => {
+                // Camera at the origin looking +Z. Vertical FOV ~40 deg; the width follows the aspect,
+                // so 4:3, 16:9, 21:9 and 32:9 all fill edge to edge. Portrait / near-square screens
+                // get a wider vertical FOV so the moon and peaks stay in frame.
+                let base_ys = 2.75f32;
+                let ys = base_ys * (aspect / 1.25).clamp(0.62, 1.0);
+                let xs = ys / aspect;
+                let (zn, zf) = (0.5f32, 420.0f32);
+                let q = zf / (zf - zn);
+                // Horizon sits ~35% up the screen.
+                let oy = -0.32f32;
+                let view_proj = [
+                    xs, 0.0, 0.0, 0.0,
+                    0.0, ys, 0.0, 0.0,
+                    0.0, oy, q, 1.0,
+                    0.0, 0.0, -zn * q, 0.0,
+                ];
+                let nstr = self.look.normal_strength.unwrap_or(0.35);
+                CameraCb {
+                    view_proj,
+                    eye_pos: [0.0, 0.0, 0.0, 0.0],
+                    bg_top: rgba(self.look.bg_top.unwrap_or([0.006, 0.010, 0.030])),
+                    bg_bottom: rgba(self.look.bg_bottom.unwrap_or([0.075, 0.095, 0.165])),
+                    rim_color: with_a(self.look.rim_color.unwrap_or([0.62, 0.70, 0.92]), nstr),
+                    screen: [sw, sh, 1.0 / sw, 1.0 / sh],
+                    scene: [1.0, crate::mesh::MOON_UV_TAG * 0.5, crate::mesh::TERRAIN_FAR, crate::mesh::EYE_HEIGHT],
+                    moon: [
+                        crate::mesh::MOON_POS[0],
+                        crate::mesh::MOON_POS[1],
+                        crate::mesh::MOON_POS[2],
+                        crate::mesh::MOON_RADIUS,
+                    ],
+                    // Waxing gibbous: lit from the upper right, slightly from behind the viewer.
+                    sun_dir: [0.75, 0.35, -0.55, 0.0],
+                }
+            }
         };
         self.write_cb(&self.cb_camera, &cam)
     }
@@ -751,6 +794,14 @@ fn make_textures(
         }
     };
     Ok((matcap, normal))
+}
+
+fn rgba(c: [f32; 3]) -> [f32; 4] {
+    [c[0], c[1], c[2], 1.0]
+}
+
+fn with_a(c: [f32; 3], a: f32) -> [f32; 4] {
+    [c[0], c[1], c[2], a]
 }
 
 #[inline]

@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug)]
 pub struct Settings {
+    /// `landscape` (moonlit mountains) or `object` (floating hero object / your .glb).
+    pub scene: crate::scene::Mode,
     /// `.glb` to show; empty = `model.glb` beside the exe, else the procedural torus knot.
     pub model: Option<PathBuf>,
     pub material: Material,
@@ -30,6 +32,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            scene: crate::scene::Mode::Landscape,
             model: None,
             material: Material::Ceramic,
             matcap: None,
@@ -135,6 +138,13 @@ impl Settings {
             let raw_val = text_value(text, &key);
             let v = raw_val.as_deref().unwrap_or("").trim();
             match key.as_str() {
+                "scene" => {
+                    s.scene = match v.to_ascii_lowercase().as_str() {
+                        "object" => crate::scene::Mode::Object,
+                        "landscape" | "mountains" => crate::scene::Mode::Landscape,
+                        _ => s.scene,
+                    }
+                }
                 "model" => s.model = resolve(v),
                 "material" => s.material = Material::from_arg(v).unwrap_or(s.material),
                 "matcap" => s.matcap = resolve(v),
@@ -161,7 +171,9 @@ impl Settings {
             "# Blood Wallpaper settings. Edit, then choose Reload in the tray.\n\
              # Paths may be absolute or relative to this file. Leave a value empty for the default.\n\
              \n\
-             # .glb model (empty = model.glb beside the exe, else the torus knot)\n\
+             # landscape (moonlit mountains) | object (floating object or your .glb)\n\
+             scene = {}\n\
+             # .glb model for scene = object (empty = model.glb beside the exe, else the torus knot)\n\
              model = {}\n\
              # ceramic | chrome | glass | gold\n\
              material = {}\n\
@@ -183,6 +195,10 @@ impl Settings {
              rim_color = {}\n\
              bg_top = {}\n\
              bg_bottom = {}\n",
+            match self.scene {
+                crate::scene::Mode::Landscape => "landscape",
+                crate::scene::Mode::Object => "object",
+            },
             path_str(&self.model),
             self.material.name(),
             path_str(&self.matcap),
