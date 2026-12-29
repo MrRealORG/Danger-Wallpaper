@@ -19,6 +19,7 @@ mod mesh;
 mod occlusion;
 mod renderer;
 mod scene;
+mod sky;
 mod textures;
 mod tray;
 
@@ -63,9 +64,11 @@ static MATERIAL_REQUEST: AtomicU32 = AtomicU32::new(0);
 static CUR_MATERIAL: AtomicU32 = AtomicU32::new(0);
 static CUSTOM_MATCAP: AtomicBool = AtomicBool::new(false);
 static AUTOSTART_ON: AtomicBool = AtomicBool::new(false);
-/// 0 = no request, 1 = landscape, 2 = object.
+/// 0 = no request, otherwise scene::Mode index + 1.
 static SCENE_REQUEST: AtomicU32 = AtomicU32::new(0);
-static CUR_SCENE_LANDSCAPE: AtomicBool = AtomicBool::new(true);
+static CUR_SCENE: AtomicU32 = AtomicU32::new(0);
+/// Set by the slow timer: re-check the clock for the time-of-day sky.
+static SKY_TICK: AtomicBool = AtomicBool::new(false);
 static ON_BATTERY: AtomicBool = AtomicBool::new(false);
 static mut WM_TASKBAR_CREATED: u32 = 0;
 
@@ -99,7 +102,7 @@ unsafe extern "system" fn control_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
                     custom_matcap: CUSTOM_MATCAP.load(Ordering::Relaxed),
                     autostart: AUTOSTART_ON.load(Ordering::Relaxed),
                     paused: USER_PAUSED.load(Ordering::Relaxed),
-                    landscape: CUR_SCENE_LANDSCAPE.load(Ordering::Relaxed),
+                    scene: Mode::ALL[CUR_SCENE.load(Ordering::Relaxed) as usize % Mode::ALL.len()],
                 };
                 match tray::show_menu(hwnd, &st) {
                     tray::CMD_RELOAD => RELOAD.store(true, Ordering::Relaxed),
@@ -112,8 +115,9 @@ unsafe extern "system" fn control_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
                         tray::set_paused(hwnd, p);
                         OCCLUSION_DIRTY.store(true, Ordering::Relaxed);
                     }
-                    tray::CMD_SCENE_LANDSCAPE => SCENE_REQUEST.store(1, Ordering::Relaxed),
-                    tray::CMD_SCENE_OBJECT => SCENE_REQUEST.store(2, Ordering::Relaxed),
+                    c if (tray::CMD_SCENE..tray::CMD_SCENE + Mode::ALL.len()).contains(&c) => {
+                        SCENE_REQUEST.store((c - tray::CMD_SCENE) as u32 + 1, Ordering::Relaxed);
+                    }
                     c if (tray::CMD_MATERIAL..tray::CMD_MATERIAL + Material::ALL.len()).contains(&c) => {
                         MATERIAL_REQUEST.store((c - tray::CMD_MATERIAL) as u32 + 1, Ordering::Relaxed);
                     }
@@ -125,6 +129,8 @@ unsafe extern "system" fn control_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
         WM_TIMER => {
             if wp.0 == TIMER_DEBOUNCE {
                 let _ = KillTimer(hwnd, TIMER_DEBOUNCE);
+            } else {
+                SKY_TICK.store(true, Ordering::Relaxed);
             }
             OCCLUSION_DIRTY.store(true, Ordering::Relaxed);
             LRESULT(0)
@@ -276,6 +282,11 @@ fn build_mesh(s: &Settings) -> (Option<PathBuf>, mesh::MeshData) {
             log(&format!("landscape ready ({} triangles)", m.mesh_index_count / 3));
             (None, m)
         }
+        Mode::Ocean => {
+            let m = mesh::ocean();
+            log(&format!("ocean ready ({} triangles)", m.mesh_index_count / 3));
+            (None, m)
+        }
         Mode::Object => {
             let path = find_model(&s.model);
             let m = load_mesh(path.as_deref());
@@ -285,7 +296,7 @@ fn build_mesh(s: &Settings) -> (Option<PathBuf>, mesh::MeshData) {
 }
 
 fn mirror_menu_state(s: &Settings) {
-    CUR_SCENE_LANDSCAPE.store(s.scene == Mode::Landscape, Ordering::Relaxed);
+    CUR_SCENE.store(s.scene.index() as u32, Ordering::Relaxed);
     CUR_MATERIAL.store(s.material.index() as u32, Ordering::Relaxed);
     CUSTOM_MATCAP.store(s.matcap.as_ref().is_some_and(|p| p.is_file()), Ordering::Relaxed);
 }
@@ -545,6 +556,7 @@ fn run() -> windows::core::Result<()> {
     let mut msg = MSG::default();
     let mut next_due = 0i64;
     let mut fade = 0.0f64;
+    let mut sky_minute = sky::minute_stamp();
 
     'main: loop {
         // ---- drain the message queue
@@ -667,7 +679,7 @@ fn run() -> windows::core::Result<()> {
         // ---- tray: scene picker (saved to the settings file)
         let sreq = SCENE_REQUEST.swap(0, Ordering::Relaxed);
         if sreq != 0 {
-            let want = if sreq == 1 { Mode::Landscape } else { Mode::Object };
+            let want = Mode::ALL[(sreq as usize - 1) % Mode::ALL.len()];
             if want != settings.scene {
                 settings.scene = want;
                 let mut saved = Settings::load_or_create();
@@ -688,6 +700,19 @@ fn run() -> windows::core::Result<()> {
                 state = SceneState::default();
                 fade = 0.0;
                 trim_memory();
+            }
+        }
+
+        // ---- time-of-day sky: at most one constant-buffer write a minute
+        if SKY_TICK.swap(false, Ordering::Relaxed) && settings.scene.is_vista() && settings.sky == sky::SkyMode::Auto {
+            let m = sky::minute_stamp();
+            if m != sky_minute {
+                sky_minute = m;
+                let s = sky::state(settings.sky);
+                look.sky = s;
+                if let Err(e) = renderer.set_sky(s) {
+                    log(&format!("sky update failed: {e}"));
+                }
             }
         }
 

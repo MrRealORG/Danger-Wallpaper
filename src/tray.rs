@@ -15,8 +15,8 @@ pub const CMD_EXIT: usize = 1002;
 pub const CMD_AUTOSTART: usize = 1003;
 pub const CMD_SETTINGS: usize = 1004;
 pub const CMD_PAUSE: usize = 1005;
-pub const CMD_SCENE_LANDSCAPE: usize = 1006;
-pub const CMD_SCENE_OBJECT: usize = 1007;
+/// CMD_SCENE + scene::Mode::index()
+pub const CMD_SCENE: usize = 1200;
 /// CMD_MATERIAL + Material::index()
 pub const CMD_MATERIAL: usize = 1100;
 const TRAY_ID: u32 = 1;
@@ -27,7 +27,7 @@ pub struct MenuState {
     pub custom_matcap: bool,
     pub autostart: bool,
     pub paused: bool,
-    pub landscape: bool,
+    pub scene: crate::scene::Mode,
 }
 
 /// Current tray icon (HICON as isize); 0 = stock application icon.
@@ -174,8 +174,10 @@ pub fn show_menu(hwnd: HWND, st: &MenuState) -> usize {
             return 0;
         };
         let radio = MENU_ITEM_FLAGS(MFT_RADIOCHECK.0);
-        let _ = AppendMenuW(scenes, check(st.landscape) | radio, CMD_SCENE_LANDSCAPE, w!("Moonlit Mountains"));
-        let _ = AppendMenuW(scenes, check(!st.landscape) | radio, CMD_SCENE_OBJECT, w!("Floating Object / Model"));
+        let scene_names = [w!("Moonlit Mountains"), w!("Moonlit Ocean"), w!("Floating Object / Model")];
+        for (i, m) in crate::scene::Mode::ALL.iter().enumerate() {
+            let _ = AppendMenuW(scenes, check(*m == st.scene) | radio, CMD_SCENE + i, scene_names[i]);
+        }
 
         let _ = AppendMenuW(menu, MF_STRING, CMD_RELOAD, w!("Reload Model && Settings"));
         let _ = AppendMenuW(menu, MF_POPUP, scenes.0 as usize, w!("Scene"));

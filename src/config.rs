@@ -9,6 +9,8 @@ use std::path::{Path, PathBuf};
 pub struct Settings {
     /// `landscape` (moonlit mountains) or `object` (floating hero object / your .glb).
     pub scene: crate::scene::Mode,
+    /// Sky for landscape / ocean: follow the local clock, or pin one time of day.
+    pub sky: crate::sky::SkyMode,
     /// `.glb` to show; empty = `model.glb` beside the exe, else the procedural torus knot.
     pub model: Option<PathBuf>,
     pub material: Material,
@@ -33,6 +35,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             scene: crate::scene::Mode::Landscape,
+            sky: crate::sky::SkyMode::Auto,
             model: None,
             material: Material::Ceramic,
             matcap: None,
@@ -138,13 +141,8 @@ impl Settings {
             let raw_val = text_value(text, &key);
             let v = raw_val.as_deref().unwrap_or("").trim();
             match key.as_str() {
-                "scene" => {
-                    s.scene = match v.to_ascii_lowercase().as_str() {
-                        "object" => crate::scene::Mode::Object,
-                        "landscape" | "mountains" => crate::scene::Mode::Landscape,
-                        _ => s.scene,
-                    }
-                }
+                "scene" => s.scene = crate::scene::Mode::from_name(v).unwrap_or(s.scene),
+                "sky" => s.sky = crate::sky::SkyMode::from_name(v).unwrap_or(s.sky),
                 "model" => s.model = resolve(v),
                 "material" => s.material = Material::from_arg(v).unwrap_or(s.material),
                 "matcap" => s.matcap = resolve(v),
@@ -171,8 +169,10 @@ impl Settings {
             "# Blood Wallpaper settings. Edit, then choose Reload in the tray.\n\
              # Paths may be absolute or relative to this file. Leave a value empty for the default.\n\
              \n\
-             # landscape (moonlit mountains) | object (floating object or your .glb)\n\
+             # landscape (mountains + moon) | ocean (moonlit sea) | object (floating object or your .glb)\n\
              scene = {}\n\
+             # auto (follows your clock: dawn, day, sunset, night) | night | dawn | day | dusk\n\
+             sky = {}\n\
              # .glb model for scene = object (empty = model.glb beside the exe, else the torus knot)\n\
              model = {}\n\
              # ceramic | chrome | glass | gold\n\
@@ -195,10 +195,8 @@ impl Settings {
              rim_color = {}\n\
              bg_top = {}\n\
              bg_bottom = {}\n",
-            match self.scene {
-                crate::scene::Mode::Landscape => "landscape",
-                crate::scene::Mode::Object => "object",
-            },
+            self.scene.name(),
+            self.sky.name(),
             path_str(&self.model),
             self.material.name(),
             path_str(&self.matcap),

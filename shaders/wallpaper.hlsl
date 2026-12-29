@@ -4,10 +4,13 @@
 // whose vertices carry a zero normal. The vertex shader routes that triangle straight to the
 // far plane, so the sky costs no extra draw call and is early-Z rejected under the geometry.
 //
-// Two scenes share the pipeline (Camera.scene.x):
+// Three scenes share the pipeline (Camera.scene.x):
 //   0 = floating object: MatCap studio probe + tangent-free normal map + Fresnel rim
-//   1 = landscape:       moonlit ridged mountains with snow, atmospheric fog, cratered moon,
-//                        starry sky with a moon halo. One wrap-lambert term, no shadow maps.
+//   1 = landscape:       ridged mountains with snow, atmospheric fog, cratered moon (or sun),
+//                        starry sky with a halo. One wrap-lambert term, no shadow maps.
+//   2 = ocean:           Gerstner swells in the vertex shader, Fresnel sky reflection and a
+//                        glittering moon path. Same sky as the landscape.
+// The sky palette follows the local clock (Camera.sky): stars fade by day, the moon becomes the sun.
 
 cbuffer FrameUniforms : register(b0)          // 80 bytes, written by the scene core each frame
 {
@@ -18,7 +21,7 @@ cbuffer FrameUniforms : register(b0)          // 80 bytes, written by the scene 
     float  _pad0;
 };
 
-cbuffer Camera : register(b1)                 // 192 bytes, written on start / resize / settings
+cbuffer Camera : register(b1)                 // 208 bytes, written on start / resize / settings / each minute
 {
     row_major float4x4 view_proj;
     float4 eye_pos;        // xyz camera position (world)
@@ -29,6 +32,7 @@ cbuffer Camera : register(b1)                 // 192 bytes, written on start / r
     float4 scene;          // x = mode, y = moon uv tag, z = terrain far distance, w = eye height
     float4 moon;           // xyz moon centre (world), w radius
     float4 sun_dir;        // xyz direction the sun lights the moon from (phase)
+    float4 sky_state;      // x = star visibility, y = sun factor (0 moon .. 1 sun)
 };
 
 Texture2D    matcap_tex : register(t0);
@@ -54,6 +58,10 @@ struct VSOut
 };
 
 static const float TAU = 6.28318530718;
+static const float2 WAVE_DIR[4]   = { float2(1.0, 0.35), float2(-0.55, 1.0), float2(0.35, 1.0), float2(0.9, -0.45) };
+static const float  WAVE_LEN[4]   = { 21.0, 10.0, 5.5, 3.1 };
+static const float  WAVE_AMP[4]   = { 0.34, 0.17, 0.075, 0.035 };
+static const float  WAVE_SPEED[4] = { 1.0, 2.0, 3.0, 4.0 };
 
 VSOut vs_main(VSIn v)
 {
@@ -78,17 +86,40 @@ VSOut vs_main(VSIn v)
     }
 
     float3 p = v.pos;
+    float3 nrm = v.normal;
     if (scene.x < 0.5)
     {
         // Object: subtle liquid ripple. sin(k + morph*TAU) stays continuous when morph wraps.
         float ripple = sin(dot(v.pos, float3(3.1, 4.7, 2.3)) + morph_factor * TAU);
         p += v.normal * (ripple * 0.006);
     }
+    else if (scene.x > 1.5 && v.uv.x < scene.y)
+    {
+        // Ocean: four Gerstner waves. Each phase speed is an integer multiple of the looping
+        // morph phase, so the sea repeats seamlessly every cycle.
+        float t = morph_factor * TAU;
+        float fadeout = saturate(1.0 - v.pos.z / 230.0);            // calm toward the horizon
+        float3 disp = float3(0.0, 0.0, 0.0);
+        float3 n = float3(0.0, 1.0, 0.0);
+        [unroll] for (int w = 0; w < 4; w++)
+        {
+            float2 dir  = normalize(WAVE_DIR[w]);
+            float  k    = TAU / WAVE_LEN[w];
+            float  a    = WAVE_AMP[w] * fadeout * (w < 2 ? 1.0 : saturate(1.0 - v.pos.z / 90.0));
+            float  ph   = k * dot(dir, v.pos.xz) - WAVE_SPEED[w] * t;
+            float  q    = 0.55 / (k * WAVE_AMP[w] * 4.0);              // Gerstner steepness (crests sharpen, never loop)
+            float  c = cos(ph), s = sin(ph);
+            disp += float3(q * a * dir.x * c, a * s, q * a * dir.y * c);
+            n    -= float3(dir.x * k * a * c, q * k * a * s, dir.y * k * a * c);
+        }
+        p += disp;
+        nrm = normalize(n);
+    }
 
     float4 world = mul(float4(p, 1.0), model);
     o.pos   = mul(world, view_proj);
     o.wpos  = world.xyz;
-    o.wnrm  = mul(v.normal, (float3x3)model);
+    o.wnrm  = mul(nrm, (float3x3)model);
     o.uv    = v.uv;
     o.is_bg = 0.0;
     return o;
@@ -122,7 +153,7 @@ float3 sky(float2 q, float3 moon_sc)
         float aspect = screen.x * screen.w;
         float2 d = (q - moon_sc.xy) * float2(aspect, 1.0);
         float dist = length(d) / max(moon_sc.z, 1e-3);           // in moon radii
-        float boost = fresnel_power;                               // brighter while the cursor moves
+        float boost = fresnel_power * (1.0 + sky_state.y * 1.5);   // brighter while the cursor moves; bigger sun glow
         col += rim_color.rgb * (exp(-dist * 0.55) * 0.20 + exp(-dist * 2.2) * 0.35) * boost;
 
         // Stars: hashed cells in pixel space, faded near the horizon and around the moon.
@@ -134,7 +165,7 @@ float3 sky(float2 q, float3 moon_sc)
             float2 f = frac(px) - 0.5;
             float core = exp(-dot(f, f) * 28.0);
             float tw = 0.65 + 0.35 * sin(morph_factor * TAU * 4.0 + h * 97.0);
-            float vis = (1.0 - smoothstep(0.35, 0.62, q.y)) * smoothstep(2.0, 6.0, dist);
+            float vis = (1.0 - smoothstep(0.35, 0.62, q.y)) * smoothstep(2.0, 6.0, dist) * sky_state.x;
             col += core * tw * vis * (h - 0.985) * 60.0 * float3(0.85, 0.9, 1.0);
         }
     }
@@ -164,7 +195,28 @@ float3 shade_moon(float3 N, float3 e, float2 uv, float3 tn)
     float mottle = 0.78 + 0.22 * tn.z * tn.z + (tn.x - tn.y) * 0.25;   // maria + crater rims
     float limb = pow(saturate(dot(N, -e)), 0.35);
     float3 albedo = float3(0.93, 0.92, 0.88) * mottle;
-    return albedo * (lit * 1.25 * limb + 0.025);                        // + earthshine
+    float3 moon_col = albedo * (lit * 1.25 * limb + 0.025);            // + earthshine
+    float3 sun_col = lerp(rim_color.rgb, float3(1.0, 0.98, 0.92), 0.6) * (1.6 + 0.4 * limb);
+    return lerp(moon_col, sun_col, sky_state.y);
+}
+
+float3 shade_ocean(VSOut i, float3 N, float3 e)
+{
+    float3 L = normalize(moon.xyz - i.wpos);
+    float3 r = reflect(e, N);
+    r.y = max(r.y, 0.02);
+    float  F = 0.02 + 0.98 * pow(1.0 - saturate(dot(N, -e)), 5.0);    // Schlick, water
+    float3 sky_refl = lerp(bg_bottom.rgb, bg_top.rgb, saturate(r.y * 2.5));
+    float  rl = saturate(dot(r, L));
+    float  glitter = pow(rl, 900.0) * 14.0 + pow(rl, 90.0) * 1.2 + pow(rl, 12.0) * 0.12;
+    float3 deep = lerp(float3(0.002, 0.008, 0.016), bg_bottom.rgb * 0.35, sky_state.y * 0.6);
+    float  sss = saturate(dot(N, -e)) * saturate(i.wpos.y + scene.w) * 0.08; // light through crests
+    float3 col = lerp(deep + rim_color.rgb * sss, sky_refl, F) + rim_color.rgb * glitter * (1.0 + sky_state.y);
+
+    float dist = length(i.wpos - eye_pos.xyz);
+    float fog = 1.0 - exp(-dist * 0.0055);
+    fog = max(fog, smoothstep(scene.z * 0.75, scene.z * 0.98, dist));
+    return lerp(col, bg_bottom.rgb, saturate(fog));
 }
 
 float3 shade_terrain(VSOut i, float3 N, float3 Ngeo, float3 e)
@@ -178,7 +230,7 @@ float3 shade_terrain(VSOut i, float3 N, float3 Ngeo, float3 e)
 
     float wrap = saturate((dot(N, L) + 0.2) / 1.2);
     float3 moonlight = rim_color.rgb * wrap * 1.6;
-    float3 skylight = bg_bottom.rgb * (0.55 + 0.45 * N.y) * 1.4;
+    float3 skylight = bg_bottom.rgb * (0.55 + 0.45 * N.y) * 1.4 * (1.0 - 0.6 * sky_state.y);
     float spec = pow(saturate(dot(reflect(e, N), L)), 28.0) * snow * 0.35;
     float back = pow(saturate(1.0 + dot(e, N)), 4.0) * saturate(dot(-e, L) * -1.0 + 0.3) * 0.25; // ridge rim toward the moon
     float3 col = albedo * (moonlight + skylight) + rim_color.rgb * (spec + back);
@@ -186,7 +238,7 @@ float3 shade_terrain(VSOut i, float3 N, float3 Ngeo, float3 e)
     // Atmospheric perspective: thicker low down, fully fogged at the terrain's far edge.
     float dist = length(i.wpos - eye_pos.xyz);
     float low = saturate(1.0 - height / 14.0);
-    float fog = 1.0 - exp(-dist * (0.006 + 0.010 * low));
+    float fog = (1.0 - exp(-dist * (0.006 + 0.010 * low))) * (1.0 - 0.35 * sky_state.y);
     fog = max(fog, smoothstep(scene.z * 0.72, scene.z * 0.98, dist));
     return lerp(col, bg_bottom.rgb * 1.1, saturate(fog));
 }
@@ -212,7 +264,9 @@ float4 ps_main(VSOut i) : SV_Target
     {
         float3 Ngeo = normalize(i.wnrm);
         float  scale = (scene.x > 0.5) ? 1.0 : 3.0;
-        float3 tn = normal_tex.SampleGrad(lin_wrap, i.uv * scale, duv1 * scale, duv2 * scale).xyz * 2.0 - 1.0;
+        // Ocean ripples drift: whole-tile offsets per loop keep the wrap seamless.
+        float2 drift = (scene.x > 1.5 && i.uv.x < scene.y) ? morph_factor * float2(3.0, 2.0) : float2(0.0, 0.0);
+        float3 tn = normal_tex.SampleGrad(lin_wrap, i.uv * scale + drift, duv1 * scale, duv2 * scale).xyz * 2.0 - 1.0;
         float3 tn_raw = tn;
         tn.xy *= rim_color.a;
         float3 N = perturb(Ngeo, dp1, dp2, duv1 * scale, duv2 * scale, normalize(tn));
@@ -222,6 +276,8 @@ float4 ps_main(VSOut i) : SV_Target
             col = shade_object(i, N, e);
         else if (i.uv.x > scene.y)
             col = shade_moon(Ngeo, e, i.uv, tn_raw);
+        else if (scene.x > 1.5)
+            col = shade_ocean(i, N, e);
         else
             col = shade_terrain(i, N, Ngeo, e);
     }

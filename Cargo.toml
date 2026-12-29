@@ -1,6 +1,6 @@
 [package]
 name = "blood-wallpaper"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2021"
 description = "Ultra-light native Windows 10/11 3D live wallpaper (Rust host + Blood math core)"
 build = "build.rs"
@@ -9,6 +9,11 @@ build = "build.rs"
 default = []
 # Link the Blood-compiled scene core (scene_core.lib) instead of the Rust fallback.
 blood_core = []
+
+# Embeds the app icon + version info into the exe (uses the Windows SDK resource compiler).
+# If it is missing the build still succeeds, just without the icon.
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
 
 [dependencies]
 gltf = { version = "1.4", default-features = false, features = ["utils"] }
@@ -42,6 +47,7 @@ features = [
     "Win32_System_Registry",
     "Win32_Graphics_Imaging",
     "Win32_Storage_FileSystem",
+    "Win32_System_SystemInformation",
 ]
 
 [profile.release]

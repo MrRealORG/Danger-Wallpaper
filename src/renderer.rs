@@ -28,8 +28,9 @@ struct CameraCb {
     scene: [f32; 4],
     moon: [f32; 4],
     sun_dir: [f32; 4],
+    sky_state: [f32; 4],
 }
-const _: () = assert!(core::mem::size_of::<CameraCb>() == 192);
+const _: () = assert!(core::mem::size_of::<CameraCb>() == 208);
 
 /// Where the primary monitor sits inside the virtual screen (pixels), so the object is framed on it.
 #[derive(Clone, Copy, Debug)]
@@ -50,6 +51,7 @@ pub struct Look {
     pub bg_top: Option<[f32; 3]>,
     pub bg_bottom: Option<[f32; 3]>,
     pub object_size: f32,
+    pub sky: crate::sky::SkyState,
 }
 
 impl Look {
@@ -64,6 +66,7 @@ impl Look {
             bg_top: s.bg_top,
             bg_bottom: s.bg_bottom,
             object_size: s.object_size,
+            sky: crate::sky::state(s.sky),
         }
     }
 }
@@ -349,6 +352,15 @@ impl Renderer {
 
     pub fn msaa(&self) -> u32 {
         self.msaa
+    }
+
+    /// New time-of-day palette (once a minute at most): only the camera constants change.
+    pub fn set_sky(&mut self, sky: crate::sky::SkyState) -> windows::core::Result<()> {
+        if self.look.sky == sky {
+            return Ok(());
+        }
+        self.look.sky = sky;
+        self.write_camera()
     }
 
     /// Swap material / textures / colours / size without touching the device or swap chain.
@@ -642,9 +654,12 @@ impl Renderer {
                     scene: [0.0, 1.0e9, 0.0, 0.0],
                     moon: [0.0; 4],
                     sun_dir: [0.0, 0.0, 1.0, 0.0],
+                    sky_state: [0.0; 4],
                 }
             }
-            crate::scene::Mode::Landscape => {
+            crate::scene::Mode::Landscape | crate::scene::Mode::Ocean => {
+                let ocean = self.look.scene == crate::scene::Mode::Ocean;
+                let sky = self.look.sky;
                 // Camera at the origin looking +Z. Vertical FOV ~40 deg; the width follows the aspect,
                 // so 4:3, 16:9, 21:9 and 32:9 all fill edge to edge. Portrait / near-square screens
                 // get a wider vertical FOV so the moon and peaks stay in frame.
@@ -661,23 +676,24 @@ impl Renderer {
                     0.0, oy, q, 1.0,
                     0.0, 0.0, -zn * q, 0.0,
                 ];
-                let nstr = self.look.normal_strength.unwrap_or(0.35);
+                let nstr = self.look.normal_strength.unwrap_or(if ocean { 0.22 } else { 0.35 });
+                let (mode, far, eye_h, mp, mr) = if ocean {
+                    (2.0, crate::mesh::OCEAN_FAR, crate::mesh::OCEAN_EYE_HEIGHT, crate::mesh::OCEAN_MOON_POS, crate::mesh::OCEAN_MOON_RADIUS)
+                } else {
+                    (1.0, crate::mesh::TERRAIN_FAR, crate::mesh::EYE_HEIGHT, crate::mesh::MOON_POS, crate::mesh::MOON_RADIUS)
+                };
                 CameraCb {
                     view_proj,
                     eye_pos: [0.0, 0.0, 0.0, 0.0],
-                    bg_top: rgba(self.look.bg_top.unwrap_or([0.006, 0.010, 0.030])),
-                    bg_bottom: rgba(self.look.bg_bottom.unwrap_or([0.075, 0.095, 0.165])),
-                    rim_color: with_a(self.look.rim_color.unwrap_or([0.62, 0.70, 0.92]), nstr),
+                    bg_top: rgba(self.look.bg_top.unwrap_or(sky.top)),
+                    bg_bottom: rgba(self.look.bg_bottom.unwrap_or(sky.horizon)),
+                    rim_color: with_a(self.look.rim_color.unwrap_or(sky.light), nstr),
                     screen: [sw, sh, 1.0 / sw, 1.0 / sh],
-                    scene: [1.0, crate::mesh::MOON_UV_TAG * 0.5, crate::mesh::TERRAIN_FAR, crate::mesh::EYE_HEIGHT],
-                    moon: [
-                        crate::mesh::MOON_POS[0],
-                        crate::mesh::MOON_POS[1],
-                        crate::mesh::MOON_POS[2],
-                        crate::mesh::MOON_RADIUS,
-                    ],
+                    scene: [mode, crate::mesh::MOON_UV_TAG * 0.5, far, eye_h],
+                    moon: [mp[0], mp[1], mp[2], mr],
                     // Waxing gibbous: lit from the upper right, slightly from behind the viewer.
                     sun_dir: [0.75, 0.35, -0.55, 0.0],
+                    sky_state: [sky.stars, sky.sun, 0.0, 0.0],
                 }
             }
         };

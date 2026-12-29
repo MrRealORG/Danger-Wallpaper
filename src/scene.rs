@@ -66,6 +66,38 @@ pub enum Mode {
     Object,
     /// Landscape: camera parallax (near peaks slide more than the distant moon).
     Landscape,
+    /// Moonlit ocean: same camera parallax as the landscape, animated sea.
+    Ocean,
+}
+
+impl Mode {
+    pub const ALL: [Mode; 3] = [Mode::Landscape, Mode::Ocean, Mode::Object];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Mode::Landscape => "landscape",
+            Mode::Ocean => "ocean",
+            Mode::Object => "object",
+        }
+    }
+
+    pub fn from_name(s: &str) -> Option<Mode> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "landscape" | "mountains" => Some(Mode::Landscape),
+            "ocean" | "sea" => Some(Mode::Ocean),
+            "object" | "model" => Some(Mode::Object),
+            _ => None,
+        }
+    }
+
+    pub fn index(self) -> usize {
+        Self::ALL.iter().position(|m| *m == self).unwrap_or(0)
+    }
+
+    /// Scenes viewed from a camera standing in the world (sky, moon, time of day).
+    pub fn is_vista(self) -> bool {
+        self != Mode::Object
+    }
 }
 
 /// Safe wrapper used by the render loop.
@@ -75,7 +107,7 @@ pub fn step(mode: Mode, input: &FrameInput, state: &mut SceneState, out: &mut Fr
     unsafe {
         match mode {
             Mode::Object => blood_step_scene(input, state, out),
-            Mode::Landscape => blood_step_landscape(input, state, out),
+            Mode::Landscape | Mode::Ocean => blood_step_landscape(input, state, out),
         }
     }
 }

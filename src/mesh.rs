@@ -13,6 +13,10 @@ pub const EYE_HEIGHT: f32 = 4.5;
 pub const TERRAIN_FAR: f32 = 150.0;
 pub const MOON_POS: [f32; 3] = [-30.0, 72.0, 240.0];
 pub const MOON_RADIUS: f32 = 12.0;
+pub const OCEAN_EYE_HEIGHT: f32 = 2.2;
+pub const OCEAN_FAR: f32 = 260.0;
+pub const OCEAN_MOON_POS: [f32; 3] = [-14.0, 30.0, 300.0];
+pub const OCEAN_MOON_RADIUS: f32 = 12.0;
 /// Vertices whose uv.x is beyond this belong to the moon (shader material tag).
 pub const MOON_UV_TAG: f32 = 100.0;
 
@@ -230,7 +234,19 @@ pub fn landscape() -> MeshData {
         }
     }
 
-    // Moon: UV sphere with lat/long UVs (normal map gives it craters), tagged via uv.x.
+    push_moon(&mut vertices, &mut indices, MOON_POS, MOON_RADIUS);
+
+    let mesh_index_count = indices.len() as u32;
+    let b = vertices.len() as u32;
+    vertices.push(Vertex { pos: [-1.0, -1.0, 0.0], normal: [0.0; 3], uv: [0.0; 2] });
+    vertices.push(Vertex { pos: [3.0, -1.0, 0.0], normal: [0.0; 3], uv: [0.0; 2] });
+    vertices.push(Vertex { pos: [-1.0, 3.0, 0.0], normal: [0.0; 3], uv: [0.0; 2] });
+    indices.extend_from_slice(&[b, b + 1, b + 2]);
+    MeshData { vertices, indices, mesh_index_count }
+}
+
+/// Moon: UV sphere with lat/long UVs (the normal map gives it craters), tagged via uv.x.
+fn push_moon(vertices: &mut Vec<Vertex>, indices: &mut Vec<u32>, center: [f32; 3], radius: f32) {
     const SLICES: usize = 48;
     const STACKS: usize = 24;
     let base = vertices.len() as u32;
@@ -240,7 +256,7 @@ pub fn landscape() -> MeshData {
             let theta = sl as f32 / SLICES as f32 * std::f32::consts::TAU;
             let n = [phi.sin() * theta.cos(), phi.cos(), phi.sin() * theta.sin()];
             vertices.push(Vertex {
-                pos: add(MOON_POS, scale(n, MOON_RADIUS)),
+                pos: add(center, scale(n, radius)),
                 normal: n,
                 uv: [MOON_UV_TAG + sl as f32 / SLICES as f32 * 2.0, st as f32 / STACKS as f32],
             });
@@ -254,6 +270,33 @@ pub fn landscape() -> MeshData {
             indices.extend_from_slice(&[a, b, a + 1, a + 1, b, b + 1]);
         }
     }
+}
+
+/// Moonlit ocean: a flat fan-shaped sea (the vertex shader adds Gerstner swells) and a moon
+/// low over the horizon so its glitter path runs toward the viewer. ~77k triangles.
+pub fn ocean() -> MeshData {
+    const OU: usize = 240;
+    const OZ: usize = 160;
+    let mut vertices = Vec::with_capacity((OU + 1) * (OZ + 1) + 49 * 25 + 3);
+    let mut indices: Vec<u32> = Vec::with_capacity(OU * OZ * 6 + 48 * 24 * 6 + 3);
+    for k in 0..=OZ {
+        let v = k as f32 / OZ as f32;
+        let z = 1.5 + (OCEAN_FAR - 1.5) * v.powf(1.9); // dense up close where waves are visible
+        for i in 0..=OU {
+            let u = i as f32 / OU as f32 * 2.0 - 1.0;
+            let x = u * (z * FAN + 4.0);
+            vertices.push(Vertex { pos: [x, -OCEAN_EYE_HEIGHT, z], normal: [0.0, 1.0, 0.0], uv: [x * 0.08, z * 0.08] });
+        }
+    }
+    let row = (OU + 1) as u32;
+    for k in 0..OZ as u32 {
+        for i in 0..OU as u32 {
+            let a = k * row + i;
+            let b = (k + 1) * row + i;
+            indices.extend_from_slice(&[a, b, a + 1, a + 1, b, b + 1]);
+        }
+    }
+    push_moon(&mut vertices, &mut indices, OCEAN_MOON_POS, OCEAN_MOON_RADIUS);
 
     let mesh_index_count = indices.len() as u32;
     let b = vertices.len() as u32;

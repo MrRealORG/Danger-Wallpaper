@@ -15,6 +15,9 @@ fn main() {
     println!("cargo:rerun-if-env-changed=BLOOD_LIB_DIR");
     println!("cargo:rerun-if-env-changed=BLOOD_LINK_KIND");
 
+    println!("cargo:rerun-if-changed=assets/icon.ico");
+    embed_resources();
+
     if env::var_os("CARGO_FEATURE_BLOOD_CORE").is_none() {
         return;
     }
@@ -44,3 +47,23 @@ fn main() {
     println!("cargo:rustc-link-lib={kind}=scene_core");
     println!("cargo:rerun-if-changed={}", lib_file.display());
 }
+
+/// App icon + version info. Never fails the build: without the SDK's rc.exe you just get no icon.
+#[cfg(windows)]
+fn embed_resources() {
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
+        return;
+    }
+    let mut res = winresource::WindowsResource::new();
+    res.set_icon("assets/icon.ico")
+        .set("ProductName", "Blood Wallpaper")
+        .set("FileDescription", "Blood Wallpaper - ultra-light 3D live wallpaper")
+        .set("CompanyName", "Blood Wallpaper")
+        .set("LegalCopyright", "MIT");
+    if let Err(e) = res.compile() {
+        println!("cargo:warning=icon/version resource skipped ({e}); the exe still builds");
+    }
+}
+
+#[cfg(not(windows))]
+fn embed_resources() {}

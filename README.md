@@ -1,4 +1,4 @@
-# Blood Wallpaper — Phase 3
+# Blood Wallpaper — Phase 4
 
 Ultra-light native 3D live wallpaper for Windows 10/11. Rust host (Win32 + Direct3D 11) and a
 pure-math scene core written in Blood, joined by a flat C ABI.
@@ -12,6 +12,17 @@ cargo run --release -- C:\models\statue.glb --material gold
 ```
 
 Drop a `model.glb` beside the exe (or in `assets/`) and pick **Reload** from the tray.
+
+## Phase 4: Ocean, real-time sky, app icon
+
+- **Moonlit Ocean** (`scene = ocean`, or tray > Scene): four Gerstner swells animated in the
+  vertex shader, Fresnel sky reflection, a glittering moon path that breaks up on every wave,
+  drifting ripples, light through the crests. Loops seamlessly; still one draw call.
+- **Sky follows your clock** (`sky = auto`): night, dawn, day and sunset blend through the day.
+  Stars fade out by day and the moon becomes the sun. Updated once a minute (one tiny buffer
+  write), so it costs nothing. Pin a look with `sky = night | dawn | day | dusk`.
+- **App icon + version info** embedded in the exe (needs the Windows SDK's rc.exe, which comes
+  with the VS C++ build tools; if it's missing the build still succeeds without the icon).
 
 ## Phase 3: Moonlit Mountains
 
@@ -36,13 +47,14 @@ Still one draw call: terrain (~100k triangles), moon and sky share one buffer an
 
 ## Phase 2: tray and settings
 
-Tray menu: **Reload Model & Settings · Scene ▸ · Material ▸ · Pause · Start with Windows · Open Settings · Exit**
+Tray menu: **Reload Model & Settings · Scene ▸ (Mountains / Ocean / Object) · Material ▸ · Pause · Start with Windows · Open Settings · Exit**
 
 `blood-wallpaper.ini` is created beside the exe on first run. Edit it, then choose Reload:
 
 | Key | Default | What it does |
 |---|---|---|
-| `scene` | `landscape` | `landscape` (mountains + moon) or `object` |
+| `scene` | `landscape` | `landscape` (mountains), `ocean` (sea) or `object` |
+| `sky` | `auto` | `auto` (follows your clock), `night`, `dawn`, `day`, `dusk` |
 | `model` | empty | `.glb` path (empty = `model.glb` beside the exe, else torus knot) |
 | `material` | `ceramic` | `ceramic`, `chrome`, `glass`, `gold` (also set from the tray) |
 | `matcap` | empty | your own MatCap image, PNG/JPG (overrides the material's) |
@@ -112,7 +124,9 @@ src/scene.rs                 FFI types + identical Rust fallback
 src/renderer.rs              D3D11 device, swap chain, one draw call
 src/desktop.rs               0x052C WorkerW hook (Win10 + Win11 24H2 layouts)
 src/occlusion.rs             per-monitor coverage + fullscreen-app detection
-src/mesh.rs                  .glb loader, torus knot, procedural mountains + moon
+src/mesh.rs                  .glb loader, torus knot, procedural mountains, ocean, moon
+src/sky.rs                   time-of-day palettes (night / dawn / day / dusk)
+assets/icon.ico              app icon embedded at build time
 src/textures.rs              procedural studio MatCaps + tileable normal map with mips
 src/tray.rs                  tray menu
 src/config.rs                blood-wallpaper.ini load/save
