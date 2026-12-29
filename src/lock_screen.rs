@@ -130,6 +130,14 @@ impl Transition {
     }
 }
 
+// Match the rounded button in the shader, in primary monitor coordinates.
+fn on_lock_button(x:f32,y:f32,width:f32,height:f32)->bool {
+    let scale=(1080.0/height).min(1.);
+    let dx=((x-width*0.5).abs()*scale-51.).max(0.);
+    let dy=(y-height*0.895)*scale;
+    dx*dx + dy*dy <= 28.*28.
+}
+
 pub unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
         WM_NCHITTEST if GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_NOACTIVATE.0 as isize != 0 => LRESULT(HTTRANSPARENT as isize),
@@ -137,7 +145,19 @@ pub unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             crate::settings_ui::resize_clock((wp.0 >> 16) as i16 > 0);
             LRESULT(0)
         }
-        WM_LBUTTONUP | WM_CLOSE | WM_KEYDOWN | WM_DISPLAYCHANGE => {
+        WM_LBUTTONUP => {
+            let mut area=RECT::default();
+            if GetWindowRect(hwnd,&mut area).is_ok() && on_lock_button(
+                (area.left+lp.0 as i16 as i32) as f32,
+                (area.top+(lp.0>>16) as i16 as i32) as f32,
+                GetSystemMetrics(SM_CXSCREEN) as f32,GetSystemMetrics(SM_CYSCREEN) as f32) {
+                // Request security immediately. Never delay for a visual transition.
+                lock_now();
+            }
+            DISMISS.store(true, Ordering::Relaxed);
+            LRESULT(0)
+        }
+        WM_CLOSE | WM_KEYDOWN | WM_DISPLAYCHANGE => {
             DISMISS.store(true, Ordering::Relaxed);
             LRESULT(0)
         }
@@ -193,7 +213,7 @@ impl Preview {
             let window = CreateWindowExW(
                 WS_EX_TOOLWINDOW | style,
                 w!("BloodPreview"),
-                w!("Unlock preview"),
+                w!("Live clock • PC unlocked"),
                 WS_POPUP,
                 area.left,
                 area.top,
@@ -396,5 +416,15 @@ mod tests {
         }
         assert_eq!((prev.lift, prev.opacity, prev.button), (0., 0., 0.));
         assert_eq!(Motion::reveal(0., false).button, 0.);
+    }
+}
+
+#[test]
+fn button_tracks_primary_monitor() {
+    for h in [720.,1080.,2160.] {
+        let w=h*16./9.;
+        assert!(on_lock_button(w*0.5,h*0.895,w,h));
+        assert!(!on_lock_button(w*0.5,h*0.7,w,h));
+        assert!(!on_lock_button(w*1.5,h*0.895,w,h));
     }
 }

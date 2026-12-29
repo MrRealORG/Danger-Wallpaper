@@ -16,6 +16,7 @@
 mod autostart;
 mod config;
 mod clock;
+mod pack;
 mod lock_screen;
 mod desktop;
 mod imaging;
@@ -426,7 +427,10 @@ fn find_model(explicit: &Option<PathBuf>) -> Option<PathBuf> {
 
 fn load_mesh(path: Option<&Path>) -> (mesh::MeshData, Option<mesh::GlbTexture>) {
     if let Some(p) = path {
-        match mesh::load_glb(p) {
+        let loaded = if p.extension().is_some_and(|e| e == "obj") {
+            std::fs::read_to_string(p).map_err(|e|e.to_string()).and_then(|s|mesh::obj(&s).map(|m|(m,None)).map_err(String::from))
+        } else {mesh::load_glb(p)};
+        match loaded {
             Ok((m, t)) => {
                 log(&format!(
                     "loaded {} ({} triangles{})",

@@ -311,7 +311,7 @@ impl Settings {
         s
     }
 
-    fn serialize(&self) -> String {
+    pub(crate) fn serialize(&self) -> String {
         format!(
             "# Blood Wallpaper settings. Tray > Settings is the easy way; saving this file applies it instantly.\n\
              # Paths may be absolute or relative to this file. Leave a value empty for the default.\n\

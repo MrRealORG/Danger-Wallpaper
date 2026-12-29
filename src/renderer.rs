@@ -1231,6 +1231,16 @@ mod tests {
             assert!(changes > 1000, "{mode:?} clock missing");
             assert_eq!(&frames[0].pixels[960 * 400 * 4..], &frames[1].pixels[960 * 400 * 4..]);
         }
+        let (opal, obj) = crate::pack::unpack(include_bytes!("../examples/Opal.wallpeper")).unwrap();
+        renderer.resize(frame(1600,900))?;
+        renderer.upload_mesh(&crate::mesh::obj(&obj.unwrap()).unwrap())?;
+        renderer.set_look(&Look::from_settings(&opal))?;
+        renderer.display(&opal, lock_screen::Motion::reveal(0.,true), false)?;
+        renderer.draw(&u)?;
+        let shot = unsafe { lock_screen::read_frame(&renderer.device, &renderer.ctx, renderer.back.as_ref().unwrap(), renderer.framing)? };
+        if let Some(folder) = std::env::var_os("WALLPAPER_FRAMES") {
+            shot.save(&PathBuf::from(folder).join("opal.png")).unwrap();
+        }
         drop(renderer);
         unsafe {
             DestroyWindow(window)?;

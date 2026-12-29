@@ -609,3 +609,40 @@ fn det3(m: &[[f32; 4]; 4]) -> f32 {
     m[0][0] * (m[1][1] * m[2][2] - m[2][1] * m[1][2]) - m[1][0] * (m[0][1] * m[2][2] - m[2][1] * m[0][2])
         + m[2][0] * (m[0][1] * m[1][2] - m[1][1] * m[0][2])
 }
+
+// Packs use only positions and faces. No external material or texture references.
+pub fn obj(text: &str) -> Result<MeshData, &'static str> {
+    let mut points: Vec<[f32; 3]> = Vec::new();
+    let mut vertices = Vec::new();
+    for line in text.lines() {
+        let mut fields = line.split('#').next().unwrap_or("").split_whitespace();
+        match fields.next() {
+            Some("v") => {
+                let mut p = [0.; 3];
+                for x in &mut p {
+                    *x = fields.next().and_then(|s| s.parse::<f32>().ok()).filter(|x| x.abs() <= 1e6).ok_or("Invalid OBJ position")?;
+                }
+                if points.len() >= 150_000 { return Err("Too many vertices"); }
+                points.push(p);
+            }
+            Some("f") => {
+                let face = fields.take(65).map(|token| {
+                    token.split('/').next()?.parse::<usize>().ok()?.checked_sub(1).and_then(|i|points.get(i)).copied()
+                }).collect::<Option<Vec<_>>>().ok_or("Invalid OBJ face index")?;
+                if !(3..=64).contains(&face.len()) { return Err("Use triangles or convex polygons with 3–64 corners"); }
+                for edge in face[1..].windows(2) {
+                    if vertices.len() >= 300_000 {return Err("Maximum 100,000 triangles");}
+                    let n = cross(sub(edge[0],face[0]),sub(edge[1],face[0]));
+                    if dot(n,n) < 1e-20 {continue;}
+                    for pos in [face[0],edge[0],edge[1]] {
+                        vertices.push(Vertex {pos, normal: normalize(n), uv:[f32::NAN;2]});
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    if vertices.is_empty(){return Err("The OBJ has no usable faces");}
+    let indices = (0..vertices.len() as u32).collect();
+    Ok(finish(vertices,indices,false))
+}

@@ -351,7 +351,7 @@ unsafe fn create() -> windows::core::Result<()> {
     check("Animate wallpaper after sign-in", ID_MOTION, s.unlock_animation, x, sc(439));
     let hint = static_text(
         hwnd,
-        "Live clock is for display only. Win + L locks securely with the Windows clock and your saved picture.",
+        "Live clock leaves your PC unlocked. Click Lock PC for Windows sign-in or press Esc to return.",
         x,
         sc(474),
         sc(360),
@@ -360,8 +360,8 @@ unsafe fn create() -> windows::core::Result<()> {
     let _ = SetPropW(hint, w!("hint"), windows::Win32::Foundation::HANDLE(1 as _));
     button("Open live clock", ID_PREVIEW, 24, 540, 153);
     button("Set lock screen picture", ID_CAPTURE, 187, 540, 197);
-    button("Clock −", 131, 418, 500, 106);
-    button("Clock +", 132, 532, 500, 106);
+    button("Import…", 131, 418, 500, 106);
+    button("Export…", 132, 532, 500, 106);
     button("Lock Windows", 133, 646, 500, 134);
     sync_controls(hwnd, &s);
     refresh();
@@ -474,7 +474,7 @@ unsafe fn sync_controls(hwnd: HWND, s: &Settings) {
         Mode::Landscape | Mode::Ocean => "Drag the moon to change the lighting. Choose Digital 3D to move the clock behind the scenery.",
         Mode::Space => "Drag to spin the globe. Choose the Moon to show its current phase or set your own.",
         Mode::Sculpture(_) => "Drag on the desktop to spin the sculpture. Change its finish and size above.",
-        Mode::Object => "Drag to spin the model. To use your own object, place model.glb beside the app and select Reload in the tray menu.",
+        Mode::Object => "Drag to spin. Import a .wallpeper with model.obj, or use model.glb beside the app.",
     };
     let text = wide(tip);
     let _ = SetWindowTextW(GetDlgItem(hwnd, ID_TIP).unwrap_or_default(), PCWSTR(text.as_ptr()));
@@ -557,7 +557,16 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
                         crate::AUTOSTART_ON.store(want, Ordering::Relaxed);
                     }
                 }
-                131 | 132 if code == BN_CLICKED => resize_clock(id==132),
+                131 | 132 if code == BN_CLICKED => {
+                    match crate::pack::choose(hwnd,id==132) {
+                        Ok(true) if id==131 => {
+                            let _ = DestroyWindow(hwnd);
+                            open();
+                        }
+                        Err(e) => crate::lock_screen::notice(&format!("Wallpaper pack: {e}"), MB_ICONWARNING),
+                        _ => {}
+                    }
+                }
                 133 if code == BN_CLICKED => crate::lock_screen::lock_now(),
                 ID_PREVIEW if code == BN_CLICKED => crate::lock_screen::OPEN.store(true,Ordering::Relaxed),
                 ID_CAPTURE if code == BN_CLICKED => crate::lock_screen::CAPTURE.store(true,Ordering::Relaxed),

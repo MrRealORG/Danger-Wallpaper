@@ -1,13 +1,18 @@
-# Danger Wallpaper 0.8
+# Danger Wallpaper 0.9
 
 Ultra-light native 3D live wallpaper for Windows 10/11. Rust host (Win32 + Direct3D 11) and a
 pure-math scene core written in Blood, joined by a flat C ABI.
 
-[Download the Windows x64 EXE](https://github.com/MrRealORG/Danger-Wallpaper/releases/download/v0.8.0/blood-wallpaper.exe) · [Releases](https://github.com/MrRealORG/Danger-Wallpaper/releases)
+[Download the published 0.8 Windows x64 EXE](https://github.com/MrRealORG/Danger-Wallpaper/releases/download/v0.8.0/blood-wallpaper.exe) · [Releases](https://github.com/MrRealORG/Danger-Wallpaper/releases)
 
 Exit any running copy from the tray before upgrading. Run **blood-wallpaper.exe**.
 Manual launches open Settings. **Start with Windows** runs quietly in the tray.
 When upgrading from an older startup entry, switch it off and on once to update its path.
+
+## Create a wallpaper pack
+
+Use **Import…** and **Export…** in Settings to share a scene and its clock as a ZIP-based `.wallpeper` file.
+Try [Opal](examples/Opal.wallpeper) or follow the [creator guide](PACKS.md) to add your own OBJ model.
 
 ## New 3D scenes
 
@@ -34,7 +39,7 @@ Narrow displays limit the maximum width to keep the time visible.
   On Alpenglow the peak passes in front of the digits. **Digital 3D** keeps the
   draggable seven-segment clock on Mountains and Ocean. Other scenes use Glass instead.
 - **Open live clock** opens a full-screen view of the live wallpaper.
-  Click anywhere or press a key to dismiss it. This display does not lock the computer.
+  The PC remains unlocked until you click **Lock PC** or press **Win + L**. Click outside the button or press Esc to return.
 - **Set lock screen picture** sends a clock-free still of the primary monitor's wallpaper
   to Windows. The app reads its own render target only. No desktop icons, apps or
   notifications are captured. Repeat after changing scenes to update the picture.

@@ -607,13 +607,13 @@ float3 typography(float3 col, float2 pixel, float foreground)
         float border = smoothstep(-1.8, -0.7, d);
         float3 button = col*0.47 + float3(0.17, 0.195, 0.27) + border*0.25;
         float2 q = (p-float2(13,0))*2.75 + float2(768,470);
-        float textMask = abs(q.y-470)<32 && abs(q.x-768)<90 ? coverage(q, 1.2) : 0;
-        // Small open padlock to the left of the action.
+        float textMask = abs(q.y-470)<32 && abs(q.x-768)<100 ? coverage(q, 1.2) : 0;
+        // Closed padlock to the left of the action.
         float2 k = p+float2(36,-3);
         float lockBody = length(max(abs(k)-float2(5.5,3.3),0)) - 2.2;
-        float2 arc = k+float2(2,8);
+        float2 arc = k+float2(0,8);
         float shackle = abs(length(float2(arc.x,min(arc.y,0)))-4.7)-1.15;
-        float mark = 1-smoothstep(-0.6,0.6,min(lockBody,max(shackle,arc.y-3.8)));
+        float mark = 1-smoothstep(-0.6,0.6,min(lockBody,max(shackle,arc.y-5.0)));
         col = lerp(col, lerp(button, 1.0, max(mark,textMask)), display.w*fill);
     }
     return col;
