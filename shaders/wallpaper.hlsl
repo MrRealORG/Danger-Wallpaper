@@ -112,6 +112,30 @@ VSOut vs_main(VSIn v)
 
     float3 p = v.pos;
     float3 nrm = v.normal;
+    if (scene.x < -0.5) {
+        // A stage in world units with a slow tracking camera.
+        float m = v.uv.x;
+        float time = wall_time;
+        if (m > 11.5) {
+            p.y = 5.4 - frac((5.4-p.y + time*0.42)/10.8)*10.8;
+            p.x += sin(time*1.5+p.z*3.7)*0.31 + cos(time*0.71+p.y)*0.25;
+        } else if (m>10.5) {
+            p.y = frac((p.y+5.7+time*0.19)/11.4)*11.4-5.7;
+            p.x += 0.19*sin(time*0.7+p.z*5.);
+        } else if(m>4.5 && m<7.5) {
+            p.x+=0.028*sin(time*1.12+p.x*2+p.y);
+        }
+        float yaw = 0.079*sin(time*0.26)+0.36*model._41 + 0.065*accents.w;
+        float2 rot = float2(cos(yaw),sin(yaw));
+        float3 q = float3(dot(p.xz,rot),p.y+0.13*p.z+0.042*sin(time*0.53)+0.29*model._42,dot(p.xz,float2(-rot.y,rot.x)));
+        float depth = 19.+q.z;
+        float2 clip = q.xy*3.8 * (1.+0.047*display.z)*primary.w/screen.xy;
+        clip += depth*((primary.xy+0.5*primary.zw)/screen.xy-0.5)*float2(2,-2);
+        o.pos = float4(clip, (depth-8.)*1.25,depth);
+        o.wpos=p; o.wnrm=nrm; o.uv=v.uv;
+        return o;
+    }
+
     bool vista = scene.x > 0.5;
     bool is_clock = vista && v.uv.x > CLOCK_TAG - 1.0;
     bool is_moon = vista && !is_clock && v.uv.x > scene.y;
@@ -640,6 +664,83 @@ float3 typography(float3 col, float2 pixel, float foreground)
     return col;
 }
 
+// Moonveil. Long horizontal cloud banks above layers of distant peaks.
+float veilCloud(float2 p) {
+    return 0.54*vnoise(p)+0.26*vnoise(2.28*p+17.)+0.14*vnoise(p*5.21)+0.06*vnoise(p*12.1);
+}
+float3 veilSky(float2 pixel) {
+    float t=wall_time;
+    float2 p=(pixel-primary.xy-primary.zw*0.5)*float2(10,-10)/primary.w;
+    p/=1.+0.02*display.z;
+    p.x-=0.17*sin(t*0.26);
+    float h=p.y;
+    float3 deep=float3(0.031,0.04,0.166);
+    float3 col=lerp(float3(1.0,0.50,0.48),float3(0.30,0.20,0.55),smoothstep(-1.45,1.28,h));
+    col=lerp(col,deep,smoothstep(0.49,5.1,h));
+    float2 u=p-float2(-4.57,1.94);
+    float d=length(u);
+    float mist=veilCloud(p*float2(.59,1.2)+float2(.017*t,4.));
+    col+=float3(.29,.15,.29)*mist*mist;
+    col+=float3(.68,.32,.17)*exp2(-.23*d*d);
+    float2 sp=p*15;
+    float seed=hash21(floor(sp));
+    float2 delta=frac(sp)-.5;
+    float stars=smoothstep(.95,.999,seed)*exp2(-dot(delta,delta)*69.)*(.53+.45*sin(seed*2333.+t*1.4));
+    col+=stars*smoothstep(.1,2.,h)*float3(.85,.86,1.);
+    float dist=abs(d-1.32);
+    col+=float3(.65,.41,.26)*exp2(-dist*4.);
+    if(d<1.33) {
+        float pattern=veilCloud(u*3.8);
+        float maria=smoothstep(.43,.69,pattern);
+        float3 luna=float3(1.14,1.01,.81)-float3(.13,.26,.2)*maria + u.y*float3(.01,.064,.113);
+        col=lerp(col,luna,1.-smoothstep(1.305,1.33,d));
+    }
+    col+=float3(.55,.31,.18)*(.65*exp2(-abs(d-1.55)*240)+.42*exp2(-abs(d-1.62)*210));
+    float wisps=veilCloud(p*float2(.38,3.8)+float2(t*.027,7));
+    float cloud=smoothstep(.55,.79,wisps)*(1.-smoothstep(.1,4.3,h));
+    col=lerp(col,float3(.72,.37,.61)+float3(.44,.32,.18)*exp2(-d*.42),cloud*.85);
+    [unroll] for(int j=0;j<3;j++){
+        float x=p.x*.65+j*24.+sin(t*.26)*j*.065;
+        float ridge=veilCloud(float2(x*.64,3.71))*2.5+.12*vnoise(float2(x*14.,4.));
+        float y=ridge-1.95-j*.61;
+        float3 rock=lerp(float3(.48,.28,.54),float3(.10,.09,.27),j*.42);
+        rock+=float3(.32,.19,.14)*smoothstep(0.,1.6,-h-0.29*j);
+        col=lerp(col,rock,1.-smoothstep(y-.061,y,h));
+    }
+    float low=veilCloud(float2(p.x*.58+t*.038,h*2.3));
+    float3 fog=lerp(float3(.17,.12,.34),float3(.94,.49,.57),low*low*1.6);
+    col=lerp(col,fog,1.-smoothstep(-3.9,-1.5,h-1.1*low));
+    return col*(1.-.26*smoothstep(5.,10.,length(p)));
+}
+float3 veilSurface(float3 p,float3 n,float m) {
+    float t=wall_time;
+    float diffuse=saturate(dot(n,float3(-.64,.73,-.22)));
+    float key=.36+.64*diffuse;
+    float3 c;
+    if(m<.5) c=lerp(float3(.033,.024,.116),float3(.114,.237,.38),diffuse)+float3(.06,.035,.07)*sin(42*p.x+12*p.z);
+    else if(m<1.5) c=lerp(float3(.026,.02,.09),float3(.236,.16,.32),diffuse)*(.8+.2*cos(19*p.x+p.y*2.5));
+    else if(m<2.5)c=float3(.11,.31,.31)*key;
+    else if(m<3.5)c=float3(.24,.063,.118)*key;
+    else if(m<4.5)c=float3(1.25,.68+.14*sin(p.y*21.+t*1.2),.185);
+    else if(m<7.5)c=lerp(float3(.34,.025,.194),float3(1.23,.67,.82),saturate(.18*(m-5.)+.54*diffuse+.21*sin(p.x*7.+p.z*3.)+.32*smoothstep(-1.4,.64,p.y)));
+    else if(m<8.5) {
+        float streak=sin(p.x*116.+.42*sin(p.y*2.4+t*3.7));
+        c=lerp(float3(.12,.48,.83),float3(.65,1.09,1.13),.49+.25*streak+.14*sin(p.y*8.+t*8.+p.x*92.));
+        c*=.90+.10*cos(p.x*48.);
+    }
+    else if(m<9.5)c=float3(1.09,.58,.215)*(.6+key*.4);
+    else if(m<10.5)c=float3(1.15,.16,.09)*key;
+    else if(m<11.5)c=float3(1.32,.77,.32)+n.y*.37;
+    else c=float3(1.,.62,.8);
+    float glow=exp2(-abs(p.x-3.68)*1.8-abs(p.z+.32)*1.8)*smoothstep(-2.,-.9,p.y);
+    c+=float3(.48,.14,.035)*glow;
+    c+=float3(.096,.07,.19)*saturate(-p.y*.35);
+    c+=float3(.07,.17,.25)*exp2(-abs(p.x-3.72)*3.)*saturate(-p.y);
+    float haze=saturate((p.z-.58)*.122);
+    c=lerp(c,float3(.62,.37,.63),haze);
+    return lerp(c,float3(.295,.205,.443),.83*(1.-smoothstep(-5.4,-2.39,p.y))*smoothstep(-4.,-.2,p.z));
+}
+
 float4 ps_main(VSOut i) : SV_Target
 {
     // Derivatives must be taken in uniform control flow.
@@ -655,7 +756,11 @@ float4 ps_main(VSOut i) : SV_Target
     float alpha = 1.0;
     float foreground = 0.0;
     [branch]
-    if (i.kind > 0.5 && i.kind < 1.5)
+    if (scene.x < -0.5) {
+        if (i.kind > 0.5) col=veilSky(i.pos.xy);
+        else col=veilSurface(i.wpos,i.wnrm,i.uv.x);
+    }
+    else if (i.kind > 0.5 && i.kind < 1.5)
     {
         if (scene.x > 3.5) {
             float4 layer = alpine(i.pos.xy * screen.zw);

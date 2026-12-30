@@ -163,17 +163,23 @@ pub struct Renderer {
     msaa: u32,
     msaa_request: u32,
     look: Look,
+    moonveil: bool,
     framing: Framing,
     vista: Vista,
 }
 
 fn compile(entry: PCSTR, target: PCSTR) -> windows::core::Result<ID3DBlob> {
+    let source = SHADER_SRC;
+    #[cfg(test)]
+    let raw = std::env::var_os("DEV_SHADER").and_then(|p| std::fs::read_to_string(p).ok());
+    #[cfg(test)]
+    let source = raw.as_deref().unwrap_or(source);
     let mut code: Option<ID3DBlob> = None;
     let mut errors: Option<ID3DBlob> = None;
     let hr = unsafe {
         D3DCompile(
-            SHADER_SRC.as_ptr() as *const _,
-            SHADER_SRC.len(),
+            source.as_ptr() as *const _,
+            source.len(),
             s!("wallpaper.hlsl"),
             None,
             None,
@@ -188,6 +194,7 @@ fn compile(entry: PCSTR, target: PCSTR) -> windows::core::Result<ID3DBlob> {
     if let Err(e) = hr {
         if let Some(err) = errors {
             let msg = unsafe { std::slice::from_raw_parts(err.GetBufferPointer() as *const u8, err.GetBufferSize()) };
+            #[cfg(test)] eprintln!("{}", String::from_utf8_lossy(msg));
             crate::log(&format!("shader compile error: {}", String::from_utf8_lossy(msg)));
         }
         return Err(e);
@@ -442,6 +449,7 @@ impl Renderer {
                 msaa,
                 msaa_request,
                 look: look.clone(),
+                moonveil: false,
                 framing,
                 vista: Vista::default(),
             };
@@ -768,6 +776,7 @@ impl Renderer {
             self.vb = vb;
             self.ib = ib;
             self.index_count = mesh.total_index_count();
+            self.moonveil = mesh.vertices.first().is_some_and(|v| v.uv[1] == -4500.);
         }
         self.bind_geometry();
         Ok(())
@@ -838,7 +847,7 @@ impl Renderer {
                     bg_bottom: rgba(self.look.bg_bottom.unwrap_or(bottom)),
                     rim_color: with_a(self.look.rim_color.unwrap_or(rim), self.look.normal_strength.unwrap_or(nstr)),
                     screen: [sw, sh, 1.0 / sw, 1.0 / sh],
-                    scene: [if space { 3.0 } else { 0.0 }, 1.0e9, 0.0, 0.0],
+                    scene: [if space { 3.0 } else if self.moonveil { -1.0 } else { 0.0 }, 1.0e9, 0.0, 0.0],
                     moon: [0.0, 0.0, 0.0, 1.0],
                     sun_dir: [sd[0], sd[1], sd[2], 0.0],
                     sky_state: [if space { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0],
@@ -1269,6 +1278,31 @@ mod tests {
                     if m.opacity == 0. { break; }
                 }
                 video.write_all(&bytes).unwrap();
+            }
+        }
+        if let Some(folder) = std::env::var_os("VEIL") {
+            let dir=PathBuf::from(folder);
+            let (s, obj)=crate::pack::unpack(&std::fs::read(dir.join("Moonveil.wallpeper")).unwrap()).unwrap();
+            renderer.upload_mesh(&crate::mesh::obj(&obj.unwrap()).unwrap())?;
+            renderer.set_look(&Look::from_settings(&s))?;
+            for (name,w,h,hide) in [("Moonveil-preview",1920,1080,false),("Moonveil-4K",3840,2160,true)]{
+                renderer.resize(frame(w,h))?;
+                renderer.display(&s,lock_screen::Motion::default(),hide)?;
+                renderer.draw(&u)?;
+                let shot=unsafe {lock_screen::read_frame(&renderer.device,&renderer.ctx,renderer.back.as_ref().unwrap(),renderer.framing)?};
+                shot.save(&dir.join(format!("{name}.png"))).unwrap();
+            }
+            if std::env::var_os("VEIL_VIDEO").is_some(){
+                use std::io::Write;
+                renderer.resize(frame(1280,720))?;
+                renderer.display(&s,lock_screen::Motion::default(),false)?;
+                let mut video=std::io::BufWriter::new(std::fs::File::create(dir.join("scratch/veil.bgra")).unwrap());
+                for i in 0..180 {
+                    u._pad[1]=i as f32/30.;
+                    renderer.draw(&u)?;
+                    let shot=unsafe {lock_screen::read_frame(&renderer.device,&renderer.ctx,renderer.back.as_ref().unwrap(),renderer.framing)?};
+                    video.write_all(&shot.pixels).unwrap();
+                }
             }
         }
         drop(renderer);

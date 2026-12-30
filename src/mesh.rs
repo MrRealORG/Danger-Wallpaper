@@ -613,10 +613,14 @@ fn det3(m: &[[f32; 4]; 4]) -> f32 {
 // Packs use only positions and faces. No external material or texture references.
 pub fn obj(text: &str) -> Result<MeshData, &'static str> {
     let mut points: Vec<[f32; 3]> = Vec::new();
+    let mut material = None;
     let mut vertices = Vec::new();
     for line in text.lines() {
         let mut fields = line.split('#').next().unwrap_or("").split_whitespace();
         match fields.next() {
+            Some("usemtl") => {
+                material = fields.next().and_then(|x| x.strip_prefix("veil")).and_then(|s| s.parse::<u8>().ok()).filter(|&m| m<=12);
+            }
             Some("v") => {
                 let mut p = [0.; 3];
                 for x in &mut p {
@@ -635,7 +639,7 @@ pub fn obj(text: &str) -> Result<MeshData, &'static str> {
                     let n = cross(sub(edge[0],face[0]),sub(edge[1],face[0]));
                     if dot(n,n) < 1e-20 {continue;}
                     for pos in [face[0],edge[0],edge[1]] {
-                        vertices.push(Vertex {pos, normal: normalize(n), uv:[f32::NAN;2]});
+                        vertices.push(Vertex {pos, normal: normalize(n), uv:material.map_or([f32::NAN;2], |m|[m as f32,-4500.])});
                     }
                 }
             }
@@ -643,6 +647,13 @@ pub fn obj(text: &str) -> Result<MeshData, &'static str> {
         }
     }
     if vertices.is_empty(){return Err("The OBJ has no usable faces");}
-    let indices = (0..vertices.len() as u32).collect();
+    let mut indices:Vec<_> = (0..vertices.len() as u32).collect();
+    if vertices.iter().all(|v| v.uv[1]==-4500.) {
+        let mut bg = backdrop();
+        let count=indices.len() as u32;
+        vertices.append(&mut bg.vertices);
+        indices.extend(bg.indices.iter().map(|i|i+count));
+        return Ok(MeshData {vertices,indices,mesh_index_count:count});
+    }
     Ok(finish(vertices,indices,false))
 }
