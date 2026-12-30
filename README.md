@@ -1,7 +1,10 @@
 # Danger Wallpaper 0.10.0
 
-Ultra-light native 3D live wallpaper for Windows 10/11. Rust host (Win32 + Direct3D 11) and a
-pure-math scene core written in Blood, joined by a flat C ABI.
+Free live wallpapers for Windows 10 and 11. Explore 18 scenes, spin 3D sculptures and tuck a live clock behind the scenery.
+
+[![Danger Wallpaper desktop preview with a clock behind the Alpenglow peak](assets/homepage.webp)](https://mrrealorg.github.io/Danger-Wallpaper/)
+
+[Explore the website](https://mrrealorg.github.io/Danger-Wallpaper/) · [Installation guide](START.txt)
 
 [Windows x64 EXE](https://raw.githubusercontent.com/MrRealORG/Danger-Wallpaper/1c5f44e66784fb5aae403dbe1abb68cacabd236e/blood-wallpaper.exe) · [Full wallpaper ZIP](https://raw.githubusercontent.com/MrRealORG/Danger-Wallpaper/1c5f44e66784fb5aae403dbe1abb68cacabd236e/blood-wallpaper-windows-x64.zip) · [Releases](https://github.com/MrRealORG/Danger-Wallpaper/releases)
 
