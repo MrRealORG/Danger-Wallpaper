@@ -1,4 +1,4 @@
-# Danger Wallpaper 0.9.2
+# Danger Wallpaper 0.9.3
 
 Ultra-light native 3D live wallpaper for Windows 10/11. Rust host (Win32 + Direct3D 11) and a
 pure-math scene core written in Blood, joined by a flat C ABI.
@@ -8,6 +8,10 @@ pure-math scene core written in Blood, joined by a flat C ABI.
 Exit any running copy from the tray before upgrading. Run **blood-wallpaper.exe**.
 Manual launches open Settings. **Start with Windows** runs quietly in the tray.
 When upgrading from an older startup entry, switch it off and on once to update its path.
+
+## Still
+
+Import [Still](examples/Still.wallpeper) with 0.9.3 for a silver clock behind three graphite ridges. The dune0, dune1 and dune2 OBJ materials select the animated surfaces.
 
 ## Moonveil
 

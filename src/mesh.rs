@@ -619,7 +619,10 @@ pub fn obj(text: &str) -> Result<MeshData, &'static str> {
         let mut fields = line.split('#').next().unwrap_or("").split_whitespace();
         match fields.next() {
             Some("usemtl") => {
-                material = fields.next().and_then(|x| x.strip_prefix("veil")).and_then(|s| s.parse::<u8>().ok()).filter(|&m| m<=12);
+                material = fields.next().and_then(|name| match name {
+                    "dune0" => Some(13), "dune1" => Some(14), "dune2" => Some(15),
+                    _ => name.strip_prefix("veil")?.parse::<u8>().ok().filter(|&m| m<=12),
+                });
             }
             Some("v") => {
                 let mut p = [0.; 3];

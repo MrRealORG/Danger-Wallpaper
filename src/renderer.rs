@@ -163,7 +163,7 @@ pub struct Renderer {
     msaa: u32,
     msaa_request: u32,
     look: Look,
-    moonveil: bool,
+    stage: f32,
     framing: Framing,
     vista: Vista,
 }
@@ -449,7 +449,7 @@ impl Renderer {
                 msaa,
                 msaa_request,
                 look: look.clone(),
-                moonveil: false,
+                stage: 0.0,
                 framing,
                 vista: Vista::default(),
             };
@@ -776,7 +776,11 @@ impl Renderer {
             self.vb = vb;
             self.ib = ib;
             self.index_count = mesh.total_index_count();
-            self.moonveil = mesh.vertices.first().is_some_and(|v| v.uv[1] == -4500.);
+            self.stage = match mesh.vertices.first() {
+                Some(v) if v.uv[1] == -4500. && v.uv[0] >= 13. => -2.,
+                Some(v) if v.uv[1] == -4500. => -1.,
+                _ => 0.,
+            };
         }
         self.bind_geometry();
         Ok(())
@@ -847,7 +851,7 @@ impl Renderer {
                     bg_bottom: rgba(self.look.bg_bottom.unwrap_or(bottom)),
                     rim_color: with_a(self.look.rim_color.unwrap_or(rim), self.look.normal_strength.unwrap_or(nstr)),
                     screen: [sw, sh, 1.0 / sw, 1.0 / sh],
-                    scene: [if space { 3.0 } else if self.moonveil { -1.0 } else { 0.0 }, 1.0e9, 0.0, 0.0],
+                    scene: [if space { 3.0 } else { self.stage }, 1.0e9, 0.0, 0.0],
                     moon: [0.0, 0.0, 0.0, 1.0],
                     sun_dir: [sd[0], sd[1], sd[2], 0.0],
                     sky_state: [if space { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0],
@@ -1282,15 +1286,16 @@ mod tests {
         }
         if let Some(folder) = std::env::var_os("VEIL") {
             let dir=PathBuf::from(folder);
-            let (s, obj)=crate::pack::unpack(&std::fs::read(dir.join("Moonveil.wallpeper")).unwrap()).unwrap();
+            let name = std::env::var("DEMO_NAME").unwrap_or_else(|_|"Moonveil".into());
+            let (s, obj)=crate::pack::unpack(&std::fs::read(dir.join(format!("{name}.wallpeper"))).unwrap()).unwrap();
             renderer.upload_mesh(&crate::mesh::obj(&obj.unwrap()).unwrap())?;
             renderer.set_look(&Look::from_settings(&s))?;
-            for (name,w,h,hide) in [("Moonveil-preview",1920,1080,false),("Moonveil-4K",3840,2160,true)]{
+            for (suffix,w,h,hide) in [("preview",1920,1080,false),("4K",3840,2160,true)]{
                 renderer.resize(frame(w,h))?;
                 renderer.display(&s,lock_screen::Motion::default(),hide)?;
                 renderer.draw(&u)?;
                 let shot=unsafe {lock_screen::read_frame(&renderer.device,&renderer.ctx,renderer.back.as_ref().unwrap(),renderer.framing)?};
-                shot.save(&dir.join(format!("{name}.png"))).unwrap();
+                shot.save(&dir.join(format!("{name}-{suffix}.png"))).unwrap();
             }
             if std::env::var_os("VEIL_VIDEO").is_some(){
                 use std::io::Write;

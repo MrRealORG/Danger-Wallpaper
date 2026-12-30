@@ -112,6 +112,25 @@ VSOut vs_main(VSIn v)
 
     float3 p = v.pos;
     float3 nrm = v.normal;
+    if (scene.x < -1.5) {
+        float layer = v.uv.x - 13.;
+        float t = wall_time * .20;
+        float h = .25 - .48*layer - p.z;
+        float yaw = .047*sin(t) + model._41*.24;
+        float3 q = p;
+        q.x += yaw*p.z + .021*sin(t*1.35 + layer*1.8);
+        q.y += .012*sin(5.*p.x+t*1.5+layer*2.) + model._42*.09*p.z;
+        q.z -= yaw*p.x;
+        float z = 6.+q.z;
+        float2 clip = q.xy*12.*(1.+.035*display.z)*primary.w/screen.xy;
+        clip += z*((primary.xy+.5*primary.zw)/screen.xy-.5)*float2(2,-2);
+        o.pos = float4(clip, (z-3.)*1.55,z);
+        o.wpos=q;
+        o.uv=float2(layer,h*h*6.25);
+        o.wnrm=nrm;
+        return o;
+    }
+
     if (scene.x < -0.5) {
         // A stage in world units with a slow tracking camera.
         float m = v.uv.x;
@@ -605,7 +624,7 @@ float3 typography(float3 col, float2 pixel, float foreground)
     float aspect = primary.z / primary.w;
     float lift = display.z;
     // Three caustics travel at different depths. No textures or additional draw passes.
-    [branch] if (accents.z > 0.0001) {
+    [branch] if (scene.x > -1.5 && accents.z > 0.0001) {
         float x = (uv.x-0.5)*aspect;
         float a = accents.y;
         float arch = uv.y - 1.12 + 1.07*a - 0.19*x*x;
@@ -619,19 +638,27 @@ float3 typography(float3 col, float2 pixel, float foreground)
     }
     float scale = min(0.000634*display.y*(1.0+0.13*lift), 0.00081*aspect);
     float2 pt = (uv - float2(0.5, accents.x + max(0.244 - 0.017*lift, 0.038 + 240*scale) + 0.025*saturate(1.7-1.8*aspect))) * float2(aspect, 1) / scale + float2(768, 259);
+    if (scene.x < -1.5) {
+        float anchor = clamp(.402 - 151.*scale, .25, .318);
+        pt.y = (uv.y-anchor-accents.x)/scale + 259.;
+    }
     if (pt.y > 0 && pt.y < 428 && abs(pt.x - 768) < 760 && foreground < 1) {
         float lod = max(0, -log2(scale*primary.w));
         float mask = coverage(pt, lod);
         float shadow = coverage(pt - float2(0, 4), lod+1);
         float3 ink = float3(1, 0.988, 0.985);
         float density = 0.96;
-        if (pt.y > 95 && display.x < 1.5) {
+        if (scene.x > -1.5 && pt.y > 95 && display.x < 1.5) {
             // Raised glass edge with a cool upper rim and a soft rose reflection.
             float edge = 1.0 - min(coverage(pt - float2(2, 3), lod), coverage(pt + float2(2, 3), lod));
             float t = saturate((pt.y - 107) / 305);
             ink = lerp(float3(0.94, 0.98, 1), float3(1, 0.87, 0.93), t);
             ink = lerp(ink, 1.0, edge);
             density = saturate(0.88 - 0.34*t + 0.42*edge);
+        }
+        if (scene.x < -1.5) {
+            ink = float3(.944,.964,.992);
+            density = .86-.34*saturate((pt.y-104.)/306.);
         }
         if (accents.z > 0.0001) {
             float glint = (pt.x + 0.46*pt.y - 1930*accents.y + 60)/120;
@@ -756,7 +783,31 @@ float4 ps_main(VSOut i) : SV_Target
     float alpha = 1.0;
     float foreground = 0.0;
     [branch]
-    if (scene.x < -0.5) {
+    if (scene.x < -1.5) {
+        float2 uv=(i.pos.xy-primary.xy)/primary.zw;
+        float x=(uv.x-.5)*primary.z/primary.w;
+        if(i.kind>.5) {
+            float halo=exp2(-2.2*(x-.28)*(x-.28)-8.*(uv.y-.57)*(uv.y-.57));
+            float f = .48*smoothstep(-.1,.66,uv.y)+.52*halo;
+            col=lerp(bg_top.rgb,bg_bottom.rgb,f);
+        } else {
+            foreground=1.;
+            float layer=i.uv.x;
+            float v=max(0.,i.uv.y);
+            float t=wall_time*.2;
+            float s=cos(3.3*x + layer*2.71 + .37*sin(t) + v*2.8);
+            float edge=exp2(-v*105.);
+            float diffuse=exp2(-v*6.2);
+            float satin=exp2(-v*22.);
+            float light=.5+.5*s;
+            float shade=.036+.26*diffuse+.09*satin+.12*edge;
+            shade*=.46+.62*light;
+            shade+=.20*exp2(-v*4.2-12.*(x-.36+layer*.41+v*.44)*(x-.36+layer*.41+v*.44));
+            shade*=1.-.18*layer;
+            col=float3(.012,.017,.026)+shade*float3(.81,.895,1.);
+        }
+    }
+    else if (scene.x < -0.5) {
         if (i.kind > 0.5) col=veilSky(i.pos.xy);
         else col=veilSurface(i.wpos,i.wnrm,i.uv.x);
     }
