@@ -1020,7 +1020,7 @@ fn run() -> windows::core::Result<()> {
             settings_stamp = file_stamp(&settings_file);
         }
         match settings.scene {
-            Mode::Object | Mode::Sculpture(_) => vista::apply_spin(&mut uniforms.model_matrix, interact.yaw, interact.pitch),
+            Mode::Object | Mode::Sculpture(_) => vista::apply_spin(&mut uniforms.model_matrix, interact.yaw + motion.accents[3], interact.pitch - motion.accents[3]*0.34),
             Mode::Space => {
                 space_model(&mut uniforms.model_matrix, settings.body, scene_time as f32, interact.yaw, interact.pitch);
                 let mut v = renderer::Vista::default();

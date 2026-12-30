@@ -135,7 +135,7 @@ pub struct Renderer {
     ib: Option<ID3D11Buffer>,
     cb_frame: ID3D11Buffer,
     cb_display: ID3D11Buffer,
-    last_display: Option<[f32; 8]>,
+    last_display: Option<[f32; 12]>,
     clock_tex: ID3D11Texture2D,
     clock_view: ID3D11ShaderResourceView,
     face: clock::Face,
@@ -382,7 +382,7 @@ impl Renderer {
             device.CreateBlendState(&bd, Some(&mut blend))?;
             let blend = blend.ok_or(windows::Win32::Foundation::E_FAIL)?;
 
-            let cb_display = Self::dynamic_cb(&device, 32)?;
+            let cb_display = Self::dynamic_cb(&device, 48)?;
             let mut clock_tex = None;
             device.CreateTexture2D(
                 &D3D11_TEXTURE2D_DESC {
@@ -966,6 +966,7 @@ impl Renderer {
             s.clock_size,
             motion.lift,
             motion.button,
+            motion.accents[0], motion.accents[1], motion.accents[2], motion.accents[3],
         ];
         if self.last_display != Some(display) {
             self.write_cb(&self.cb_display, &display)?;
@@ -1240,6 +1241,35 @@ mod tests {
         let shot = unsafe { lock_screen::read_frame(&renderer.device, &renderer.ctx, renderer.back.as_ref().unwrap(), renderer.framing)? };
         if let Some(folder) = std::env::var_os("WALLPAPER_FRAMES") {
             shot.save(&PathBuf::from(folder).join("opal.png")).unwrap();
+        }
+        if let Some(path) = std::env::var_os("MOTION_DEMO") {
+            use std::io::Write;
+            let mut video = std::io::BufWriter::new(std::fs::File::create(path).unwrap());
+            renderer.resize(frame(1280, 720))?;
+            for i in 0..240 {
+                let t = i as f32 / 60.;
+                let m = if t < 0.4 || t >= 3.58 { lock_screen::Motion::default() }
+                    else if t < 2.8 { lock_screen::Motion::entrance((t-0.4)/0.86) }
+                    else { lock_screen::Motion::reveal((t-2.8)/0.78, true) };
+                let mut bytes = Vec::new();
+                for layer in [lock_screen::Motion::default(), m] {
+                    let mut u = FrameUniforms::default();
+                    u._pad = [1., t];
+                    let spin = layer.accents[3];
+                    crate::vista::apply_spin(&mut u.model_matrix, t*0.65 + spin, 0.36*(t*1.4).sin()-spin*0.34);
+                    renderer.display(&opal, layer, false)?;
+                    renderer.draw(&u)?;
+                    let shot = unsafe {lock_screen::read_frame(&renderer.device,&renderer.ctx,renderer.back.as_ref().unwrap(),renderer.framing)?};
+                    if bytes.is_empty() { bytes = shot.pixels; }
+                    else {
+                        for (a,b) in bytes.iter_mut().zip(shot.pixels) {
+                            *a = (*a as f32*(1.-m.opacity) + b as f32*m.opacity).round() as u8;
+                        }
+                    }
+                    if m.opacity == 0. { break; }
+                }
+                video.write_all(&bytes).unwrap();
+            }
         }
         drop(renderer);
         unsafe {

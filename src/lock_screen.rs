@@ -50,6 +50,8 @@ pub struct Motion {
     pub lift: f32,
     pub opacity: f32,
     pub button: f32,
+    // Clock offset, light sweep position and intensity, camera roll around the model.
+    pub accents: [f32; 4],
 }
 
 fn ease(t: f32) -> f32 {
@@ -58,10 +60,24 @@ fn ease(t: f32) -> f32 {
 }
 
 impl Motion {
+    pub fn entrance(t: f32) -> Self {
+        let t = t.clamp(0., 1.);
+        let remaining = (1. - t).powi(3);
+        let sweep = ease(t);
+        Self {
+            lift: 1. - remaining * (6.0 * t).cos(),
+            opacity: ease(t / 0.39),
+            button: ease((t - 0.26) / 0.44),
+            accents: [0.105 * remaining * (6.7*t).cos(), sweep, 4.*sweep*(1.-sweep), -0.73*remaining],
+        }
+    }
+
     pub fn reveal(t: f32, preview: bool) -> Self {
+        let sweep = ease(t / 0.94);
         Self {
             lift: (1. + 8. * t) * (-8. * t).exp() * (1. - ease(t)),
             opacity: 1. - ease((t - 0.17) / 0.83),
+            accents: [-0.085 * ease(t / 0.93), sweep, 4.*sweep*(1.-sweep), 0.46*sweep],
             button: if preview { 1. - ease(t / 0.33) } else { 0. },
         }
     }
@@ -71,6 +87,7 @@ impl Motion {
 pub struct Transition {
     start: Option<f64>,
     open_time: Option<f64>,
+    interrupted: Option<Motion>,
 }
 
 impl Transition {
@@ -106,6 +123,12 @@ impl Transition {
         if !preview {
             self.open_time = None;
         }
+        if closing && self.start.is_none() {
+            if let Some(opened) = self.open_time {
+                let progress = ((now - opened) / 0.86) as f32;
+                if progress < 1. { self.interrupted = Some(Motion::entrance(progress)); }
+            }
+        }
         if (unlocked && !preview) || (closing && preview && self.start.is_none()) {
             self.start = Some(now);
         }
@@ -116,17 +139,26 @@ impl Transition {
                 *self = Self::default();
                 return Motion::default();
             }
-            return Motion::reveal(t, preview && self.open_time.is_some());
+            let mut out = Motion::reveal(t, preview && self.open_time.is_some());
+            if let Some(from) = self.interrupted {
+                out.lift *= from.lift;
+                out.opacity *= from.opacity;
+                out.button *= from.button;
+                let weight = ease(t / 0.57);
+                for (value, initial) in out.accents.iter_mut().zip(from.accents) {
+                    *value = initial + (*value - initial) * weight;
+                }
+            }
+            return out;
         }
         if let Some(opened) = self.open_time {
-            let intro = if animate { ease(((now - opened) / 0.28) as f32) } else { 1. };
-            return Motion { lift: 1., opacity: intro, button: intro };
+            return Motion::entrance(if animate { ((now - opened) / 0.86) as f32 } else { 1. });
         }
         Motion::default()
     }
 
     pub fn animating(&self, now: f64) -> bool {
-        self.start.is_some() || self.open_time.is_some_and(|t| now - t < 0.3)
+        self.start.is_some() || self.open_time.is_some_and(|t| now - t < 0.86)
     }
 }
 
@@ -426,5 +458,19 @@ fn button_tracks_primary_monitor() {
         assert!(on_lock_button(w*0.5,h*0.895,w,h));
         assert!(!on_lock_button(w*0.5,h*0.7,w,h));
         assert!(!on_lock_button(w*1.5,h*0.895,w,h));
+    }
+}
+
+#[test]
+fn entrance_settles_without_drift() {
+    let start = Motion::entrance(0.);
+    let end = Motion::entrance(1.);
+    assert_eq!((start.lift, start.opacity, start.button), (0., 0., 0.));
+    assert_eq!((end.lift,end.opacity,end.button), (1.,1.,1.));
+    assert_eq!(end.accents, [0.,1.,0.,0.]);
+    for i in 0..=100 {
+        let m = Motion::entrance(i as f32 / 100.);
+        assert!((0.0..1.2).contains(&m.lift));
+        assert!((0.0..=1.0).contains(&m.accents[2]));
     }
 }

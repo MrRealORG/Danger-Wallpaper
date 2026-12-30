@@ -49,6 +49,7 @@ cbuffer Camera : register(b1)                 // 304 bytes, written on change on
 cbuffer Display : register(b2) {
     float4 primary; // monitor offset and dimensions in physical pixels
     float4 display; // style (0 hidden, 1 glass, 2 pearl), size, lift, preview action
+    float4 accents; // clock offset, travel, envelope, model turn
 };
 Texture2D face_tex : register(t4);
 Texture2D    matcap_tex : register(t0);
@@ -579,8 +580,21 @@ float3 typography(float3 col, float2 pixel, float foreground)
     if (any(uv < 0) || any(uv > 1)) return col;
     float aspect = primary.z / primary.w;
     float lift = display.z;
+    // Three caustics travel at different depths. No textures or additional draw passes.
+    [branch] if (accents.z > 0.0001) {
+        float x = (uv.x-0.5)*aspect;
+        float a = accents.y;
+        float arch = uv.y - 1.12 + 1.07*a - 0.19*x*x;
+        float b = arch + 0.135*sin(4.1*x + 4.4*a);
+        float g = arch + 0.096*sin(4.7*x + 3.8*a + 0.55) - 0.043;
+        float r = arch + 0.142*sin(3.7*x + 5.1*a + 1.12) - 0.08;
+        float3 d = float3(b,g,r);
+        float3 glow = 0.27*exp2(-48*d*d) + 0.32*exp2(-2600*d*d) + 0.42*exp2(-160000*d*d);
+        float3 light = mul(glow,float3x3(0.12,0.86,1, 0.48,0.29,1, 1,0.29,0.56));
+        col += (1.-col)*light*accents.z*(1.-0.75*foreground);
+    }
     float scale = min(0.000634*display.y*(1.0+0.13*lift), 0.00081*aspect);
-    float2 pt = (uv - float2(0.5, max(0.244 - 0.017*lift, 0.038 + 240*scale) + 0.025*saturate(1.7-1.8*aspect))) * float2(aspect, 1) / scale + float2(768, 259);
+    float2 pt = (uv - float2(0.5, accents.x + max(0.244 - 0.017*lift, 0.038 + 240*scale) + 0.025*saturate(1.7-1.8*aspect))) * float2(aspect, 1) / scale + float2(768, 259);
     if (pt.y > 0 && pt.y < 428 && abs(pt.x - 768) < 760 && foreground < 1) {
         float lod = max(0, -log2(scale*primary.w));
         float mask = coverage(pt, lod);
@@ -594,6 +608,13 @@ float3 typography(float3 col, float2 pixel, float foreground)
             ink = lerp(float3(0.94, 0.98, 1), float3(1, 0.87, 0.93), t);
             ink = lerp(ink, 1.0, edge);
             density = saturate(0.88 - 0.34*t + 0.42*edge);
+        }
+        if (accents.z > 0.0001) {
+            float glint = (pt.x + 0.46*pt.y - 1930*accents.y + 60)/120;
+            float sheen = accents.z*exp2(-glint*glint);
+            ink = lerp(ink, float3(0.83,0.97,1.0), sheen);
+            density = lerp(density, 1.0, sheen);
+            col += float3(0.17,0.27,0.38)*sheen*coverage(pt,lod+3.2)*(1.-foreground);
         }
         col *= 1.0 - 0.12*shadow*(1.0-mask)*(1.0-foreground);
         col = lerp(col, ink, mask*density*(1.0-foreground));

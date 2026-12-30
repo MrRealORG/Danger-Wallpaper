@@ -1,4 +1,4 @@
-# Danger Wallpaper 0.9
+# Danger Wallpaper 0.9.1
 
 Ultra-light native 3D live wallpaper for Windows 10/11. Rust host (Win32 + Direct3D 11) and a
 pure-math scene core written in Blood, joined by a flat C ABI.
@@ -8,6 +8,13 @@ pure-math scene core written in Blood, joined by a flat C ABI.
 Exit any running copy from the tray before upgrading. Run **blood-wallpaper.exe**.
 Manual launches open Settings. **Start with Windows** runs quietly in the tray.
 When upgrading from an older startup entry, switch it off and on once to update its path.
+
+## Live clock animation
+
+Press **Ctrl + Alt + L** for an 860 ms entrance with a turning sculpture, shifting glass highlights
+and three ribbons of light. Press **Esc** to ease back to the desktop. The same 780 ms reveal
+runs after Windows reports a successful sign-in. Disable **Animate wallpaper after sign-in**
+to skip both transitions. The app also follows the Windows animation preference.
 
 ## Create a wallpaper pack
 
