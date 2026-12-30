@@ -63,21 +63,23 @@ impl Motion {
     pub fn entrance(t: f32) -> Self {
         let t = t.clamp(0., 1.);
         let remaining = (1. - t).powi(3);
+        let appear = ease(t / 0.16);
         let sweep = ease(t);
         Self {
-            lift: 1. - remaining * (6.0 * t).cos(),
-            opacity: ease(t / 0.39),
+            lift: appear * (1. - remaining * (6.0 * t).cos()),
+            opacity: ease(t / 0.09),
             button: ease((t - 0.26) / 0.44),
-            accents: [0.105 * remaining * (6.7*t).cos(), sweep, 4.*sweep*(1.-sweep), -0.73*remaining],
+            accents: [0.042 * appear * remaining * (6.7*t).cos(), sweep, 4.*sweep*(1.-sweep), -0.51*appear*remaining],
         }
     }
 
     pub fn reveal(t: f32, preview: bool) -> Self {
         let sweep = ease(t / 0.94);
+        let settle = 1. - ease(t / 0.68);
         Self {
-            lift: (1. + 8. * t) * (-8. * t).exp() * (1. - ease(t)),
-            opacity: 1. - ease((t - 0.17) / 0.83),
-            accents: [-0.085 * ease(t / 0.93), sweep, 4.*sweep*(1.-sweep), 0.46*sweep],
+            lift: settle * settle,
+            opacity: 1. - ease((t - 0.52) / 0.48),
+            accents: [-0.078 * (1.-settle) * settle, sweep, 4.*sweep*(1.-sweep), 0.85*(1.-settle)*settle],
             button: if preview { 1. - ease(t / 0.33) } else { 0. },
         }
     }
