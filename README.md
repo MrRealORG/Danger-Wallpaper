@@ -3,7 +3,7 @@
 Ultra-light native 3D live wallpaper for Windows 10/11. Rust host (Win32 + Direct3D 11) and a
 pure-math scene core written in Blood, joined by a flat C ABI.
 
-[Windows x64 EXE](https://github.com/MrRealORG/Danger-Wallpaper/releases/download/v0.10.0/blood-wallpaper.exe) · [Full wallpaper ZIP](https://github.com/MrRealORG/Danger-Wallpaper/releases/download/v0.10.0/blood-wallpaper-windows-x64.zip) · [Releases](https://github.com/MrRealORG/Danger-Wallpaper/releases)
+[Windows x64 EXE](https://raw.githubusercontent.com/MrRealORG/Danger-Wallpaper/1c5f44e66784fb5aae403dbe1abb68cacabd236e/blood-wallpaper.exe) · [Full wallpaper ZIP](https://raw.githubusercontent.com/MrRealORG/Danger-Wallpaper/1c5f44e66784fb5aae403dbe1abb68cacabd236e/blood-wallpaper-windows-x64.zip) · [Releases](https://github.com/MrRealORG/Danger-Wallpaper/releases)
 
 Exit any running copy from the tray before upgrading. Run **blood-wallpaper.exe**.
 Manual launches open Settings. **Start with Windows** runs quietly in the tray.
