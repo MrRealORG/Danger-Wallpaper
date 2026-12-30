@@ -1,0 +1,85 @@
+name: Windows x64 cross-build
+on:
+  push:
+    branches: ['release/windows-gnu/v*']
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Resolve existing version tag
+        id: version
+        run: |
+          tag="${GITHUB_REF_NAME##*/}"
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ steps.version.outputs.tag }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-gnu
+      - name: Cross-compile the tagged sources
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64-posix
+          python3 - <<'PY'
+          from pathlib import Path
+          import tomllib
+          v=tomllib.loads(Path('Cargo.toml').read_text())['package']['version']
+          Path('app.manifest').write_text(Path('build.rs').read_text().split('r#"')[1].split('"#')[0])
+          Path('app.rc').write_text(f'''1 ICON "assets/icon.ico"
+          1 24 "app.manifest"
+          1 VERSIONINFO
+          FILEVERSION {v.replace(".",",")},0
+          PRODUCTVERSION {v.replace(".",",")},0
+          BEGIN
+            BLOCK "StringFileInfo"
+            BEGIN
+              BLOCK "040904b0"
+              BEGIN
+                VALUE "ProductName", "Blood Wallpaper"
+                VALUE "FileVersion", "{v}"
+              END
+            END
+          END
+          ''')
+          PY
+          x86_64-w64-mingw32-windres app.rc -o app.o
+          cargo rustc --release --locked --target x86_64-pc-windows-gnu -- -C link-arg="$PWD/app.o"
+          mkdir -p dist/Wallpapers
+          cp target/x86_64-pc-windows-gnu/release/blood-wallpaper.exe START.txt PACKS.md README.md assets/fonts/*txt assets/space/CREDITS.txt dist/
+          cp -r examples dist/
+          cp assets/wallpapers/*.png dist/Wallpapers/
+          cp assets/alpenglow.png dist/Wallpapers/Alpenglow.png
+          (cd dist && zip -qr ../blood-wallpaper-windows-x64.zip .)
+          unzip -tq blood-wallpaper-windows-x64.zip
+          cp dist/blood-wallpaper.exe assets/wallpapers/{Ember,Sora,Lagoon}.png .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: portable
+          path: |
+            blood-wallpaper.exe
+            blood-wallpaper-windows-x64.zip
+            *.png
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+  publish:
+    runs-on: ubuntu-latest
+    needs: package
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: portable
+      - name: Publish only if native release is still pending
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.package.outputs.tag }}
+        run: |
+          if ! gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --title "Danger Wallpaper $TAG" --notes "Windows x64 with the complete wallpaper collection." blood-wallpaper.exe blood-wallpaper-windows-x64.zip Lagoon.png Sora.png Ember.png
+          fi
