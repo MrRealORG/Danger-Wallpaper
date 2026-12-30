@@ -1,0 +1,68 @@
+@font-face{font-family:Manrope;src:url(manrope.woff) format("woff");font-weight:200 800;font-display:swap}
+*{box-sizing:border-box}
+body{--pad:6vw;margin:0;color:white;background:#080f21;font:500 16px Manrope,Arial,sans-serif;display:flex;flex-direction:column;min-height:100vh;min-height:100svh;position:relative;isolation:isolate}
+a,button{font:inherit;color:inherit;text-decoration:none;border:0;padding:0;background:none;cursor:pointer;transition:background .2s,opacity .2s,transform .2s}
+:focus-visible{outline:3px solid #ffba9c;outline-offset:5px}
+.stage,.stage:after,.art img{position:absolute;inset:0;width:100%;height:100%}
+.stage{overflow:hidden;z-index:-1}
+.stage:after{content:'';background:linear-gradient(180deg,#050c2740,transparent 21%,transparent 40%,#03091842 57%,#040917d9 100%),radial-gradient(ellipse 69% 69% at 0 90%,#030817aa,transparent)}
+.art{width:max(100%,177.68svh);aspect-ratio:1672/941;position:absolute;left:50%;translate:-50%;top:0;container-type:inline-size}
+.peak{clip-path:polygon(32% 74%,40% 56%,45% 46%,50.5% 38%,51.6% 33.5%,53.7% 29.38%,55.2% 30.7%,57.8% 34.6%,62% 40%,70% 56%,80% 80%,32% 80%)}
+.art[data-theme]:not([data-theme=Alpenglow]) .peak{display:none}
+.clock{position:absolute;top:7cqw;left:53.7%;translate:-50%;text-align:center;color:#fffefdde;line-height:1;letter-spacing:-.06em;font-size:10.6cqw;font-weight:750;text-shadow:0 2px 35px #14152d18}
+.clock span{display:block;font-size:1.27cqw;letter-spacing:-.03em;font-weight:650;margin-bottom:.25em}
+time{font-variant-numeric:tabular-nums}
+.art[data-theme]:not([data-theme=Alpenglow]) .clock{left:50%;font-size:8cqw;top:6.4cqw}
+header,nav,.logo,.github,main,.actions,.controls,.thumbs,.actions a,.version{display:flex;align-items:center}
+header,main{padding-inline:var(--pad);justify-content:space-between}
+header{padding-top:clamp(20px,4vh,50px);font-weight:650;font-size:14px}
+.logo{gap:9px;letter-spacing:-.05em;font-size:20px;font-weight:800}
+nav{gap:30px}.github,.zip,.controls button{background:#ffffff13;border:1px solid #ffffff4a;backdrop-filter:blur(15px);border-radius:99px}
+.github{gap:9px;padding:10px 18px}
+main{align-items:end;gap:2.6vw;margin-top:auto;padding-top:34vh;padding-bottom:clamp(36px,7vh,100px)}
+.version{font-size:11px;font-weight:750;letter-spacing:.15em;gap:10px}.version i{width:7px;height:7px;background:#a3f9ce;border-radius:50%;box-shadow:0 0 10px #a3f9ce80}
+h1{font-size:clamp(48px,min(5.65vw,9.2vh),110px);line-height:1.03;letter-spacing:-.066em;margin:.25em 0;font-weight:750}
+h1 span{color:#ffb599}
+.intro p{max-width:435px;color:#e2e7f1;margin:0 0 1.7em;line-height:1.55;font-size:clamp(15px,1.2vw,19px);text-wrap:pretty}
+.actions{gap:12px}.actions a{height:54px;justify-content:center;padding:0 23px;gap:11px;font-weight:750;font-size:15px;white-space:nowrap}
+.primary{border-radius:99px;background:white;color:#0c1121}
+small{display:block;margin-top:15px;color:#c5cddd;font-size:12px}
+small a:hover,nav button:hover{text-decoration:underline}
+.gallery{width:min(38vw,560px);padding-bottom:6px}
+.controls{gap:10px;margin-bottom:16px}.name{font-weight:700;font-size:20px;letter-spacing:-.035em}
+#count{font-size:12px;margin-right:auto;color:#e2e7f1;letter-spacing:.06em}
+.controls button{display:grid;place-items:center;width:38px;height:38px}
+.controls svg,.zip svg{width:20px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.github:hover,.zip:hover,.controls button:hover{background:#ffffff32}
+.thumbs{gap:11px}.thumbs button{flex:1;min-width:0;border-radius:12px;aspect-ratio:1.4;overflow:hidden;box-shadow:0 0 0 1px #ffffff3d}
+.thumbs img{width:100%;height:100%;display:block;object-fit:cover}
+.thumbs [aria-pressed=true]{outline:2px solid white;outline-offset:3px}
+.thumbs button:hover,.primary:hover{transform:translateY(-3px)}
+dialog{width:min(440px,90vw);border:1px solid #ffffff36;border-radius:24px;color:white;background:#101a30;padding:30px;line-height:1.55}
+dialog::backdrop{background:#030613aa;backdrop-filter:blur(9px)}
+dialog h2{margin:0;letter-spacing:-.04em}
+dialog ol{padding-left:20px}dialog li{padding-left:6px;margin:10px 0}
+dialog p{font-size:14px;color:#cdd6e8;margin-bottom:0}dialog a{text-decoration:underline}#close{float:right;font-size:26px;line-height:1}
+@media(min-aspect-ratio:2/1){.art{top:calc(24svh - 13vw)}}
+@media(max-width:900px){body{--pad:4.8vw}.gallery{width:36vw}.thumbs{gap:8px}.thumbs button{aspect-ratio:1}.actions a{padding:0 17px}.intro p{max-width:390px}}
+@media(max-width:760px),(max-aspect-ratio:4/5){
+body{--pad:6vw}.logo{font-size:16px;gap:5px}.logo svg{width:29px}
+header{font-size:12px;padding-top:22px}nav{gap:14px}.github{font-size:0;gap:0;padding:9px}
+.art{width:max(100%,147svh);left:45%}.stage:after{background:linear-gradient(#050c273d,transparent 19%,transparent 31%,#05091c77 46%,#050b19 82%)}
+.clock{font-size:min(10.6cqw,22vw);top:max(8cqw,85px)}
+.clock span{font-size:clamp(14px,1.25cqw,18px)}
+main{flex-direction:column;align-items:stretch;padding-top:max(31svh,205px);padding-bottom:27px;gap:34px}
+h1{font-size:clamp(39px,10.85vw,66px);margin:12px 0}.version{font-size:10px}
+.intro p{font-size:14px;max-width:410px;margin:0 0 20px}
+.actions{gap:8px}.actions a{font-size:13px;height:48px;padding:0 13px;gap:8px}.primary{flex:1;max-width:250px}
+.gallery{width:100%;max-width:490px}.controls{margin-bottom:12px}
+.thumbs button{aspect-ratio:1.28;border-radius:9px}
+.name{font-size:17px}small{font-size:11px;margin-top:12px}
+}
+@media(max-width:365px){.actions a{padding:0 9px;font-size:12px}.actions svg{width:15px}.logo{font-size:14px}nav{gap:10px}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+@media(max-width:760px),(max-aspect-ratio:4/5){
+.art{left:50%}.art:not([data-theme]), .art[data-theme=Alpenglow]{margin-left:-5.44svh}
+.clock{top:calc(24.3svh - min(10.6cqw,22vw) - 1.6cqw + 1.6svh)}
+.art[data-theme]:not([data-theme=Alpenglow]) .clock{top:max(80px,7cqw);font-size:min(8cqw,21vw)}
+}
