@@ -612,6 +612,23 @@ float4 alpine(float2 uv)
     return layer;
 }
 
+// Portrait is a separate transparent layer. The clock sits on the paper behind it.
+float4 crimson(float2 pixel)
+{
+    float2 uv = (pixel-primary.xy)/primary.zw;
+    float aspect=primary.z/primary.w;
+    float wide=smoothstep(.62,1.7,aspect);
+    float h=lerp(.72,.898,wide)+.018*display.z;
+    float top=lerp(.341,.36,wide)-.009*display.z;
+    float2 xy=(uv-float2(.5,top))*float2(aspect*.5,1.)/h + float2(.526,0);
+    xy+=float2(.005*model._41+.003*sin(wall_time*.47),.006*model._42+.004*cos(wall_time*.69));
+    float4 art=albedo_tex.SampleLevel(lin_clamp,xy,max(0.,log2(887./(h*primary.w))));
+    art.a*=smoothstep(0.,.017,xy.y)*smoothstep(0.,.014,min(xy.x,1.-xy.x));
+    float3 paper=lerp(float3(1.,.154,.139),float3(.785,.015,.045),smoothstep(.31,1.09,uv.y));
+    paper+=.019*(hash21(floor(pixel))-.5);
+    return float4(lerp(paper,art.rgb,art.a),art.a);
+}
+
 float coverage(float2 p, float lod)
 {
     return face_tex.SampleLevel(lin_clamp, p * float2(1.0/1536, 1.0/512), lod).r;
@@ -624,7 +641,7 @@ float3 typography(float3 col, float2 pixel, float foreground)
     float aspect = primary.z / primary.w;
     float lift = display.z;
     // Three caustics travel at different depths. No textures or additional draw passes.
-    [branch] if (scene.x > -1.5 && accents.z > 0.0001) {
+    [branch] if (scene.x < 4.5 && scene.x > -1.5 && accents.z > 0.0001) {
         float x = (uv.x-0.5)*aspect;
         float a = accents.y;
         float arch = uv.y - 1.12 + 1.07*a - 0.19*x*x;
@@ -641,6 +658,22 @@ float3 typography(float3 col, float2 pixel, float foreground)
     if (scene.x < -1.5) {
         float anchor = clamp(.402 - 151.*scale, .25, .318);
         pt.y = (uv.y-anchor-accents.x)/scale + 259.;
+    }
+    if (scene.x > 4.5) {
+        float size = min(display.y,1.32);
+        scale=min(.00105*size,aspect*(display.x>2.5 ? .00081 : .00114));
+        float height=lerp(.00083,.00104,smoothstep(.62,1.7,aspect))*size;
+        float bottom=lerp(.407,.447,smoothstep(.62,1.7,aspect));
+        float y = uv.y - accents.x*.34 + .008*lift;
+        float origin=max(.115,bottom-308.*height);
+        if(y<origin-.004) {
+            float ds=min(.00087,aspect*.00172);
+            pt=float2((uv.x-.5)*aspect/ds+768.,(y-origin+.024)/ds+68.);
+            if(pt.y>86.) pt.y=-1.;
+        } else {
+            pt=float2((uv.x-.5)*aspect/scale+768.,(y-origin)/height+102.);
+            if(pt.y<91.) pt.y=-1.;
+        }
     }
     if (pt.y > 0 && pt.y < 428 && abs(pt.x - 768) < 760 && foreground < 1) {
         float lod = max(0, -log2(scale*primary.w));
@@ -660,6 +693,7 @@ float3 typography(float3 col, float2 pixel, float foreground)
             ink = float3(.944,.964,.992);
             density = .86-.34*saturate((pt.y-104.)/306.);
         }
+        if (scene.x>4.5) { ink=float3(1.,.995,.965); density=1.; }
         if (accents.z > 0.0001) {
             float glint = (pt.x + 0.46*pt.y - 1930*accents.y + 60)/120;
             float sheen = accents.z*exp2(-glint*glint);
@@ -813,7 +847,11 @@ float4 ps_main(VSOut i) : SV_Target
     }
     else if (i.kind > 0.5 && i.kind < 1.5)
     {
-        if (scene.x > 3.5) {
+        if (scene.x > 4.5) {
+            float4 layer=crimson(i.pos.xy);
+            col=layer.rgb;
+            foreground=layer.a;
+        } else if (scene.x > 3.5) {
             float4 layer = alpine(i.pos.xy * screen.zw);
             col = layer.rgb;
             foreground = layer.a;

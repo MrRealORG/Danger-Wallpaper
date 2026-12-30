@@ -95,11 +95,12 @@ pub enum Mode {
     /// Planets & Moon close-up (real texture maps); camera parallax from the landscape core.
     Space,
     Alpenglow,
+    Crimson,
     Sculpture(Shape),
 }
 
 impl Mode {
-    pub const ALL: [Mode; 11] = [
+    pub const ALL: [Mode; 12] = [
         Mode::Alpenglow,
         Mode::Landscape,
         Mode::Ocean,
@@ -111,11 +112,13 @@ impl Mode {
         Mode::Sculpture(Shape::Pearls),
         Mode::Sculpture(Shape::Ripple),
         Mode::Sculpture(Shape::Twist),
+        Mode::Crimson,
     ];
 
     pub fn name(self) -> &'static str {
         match self {
             Mode::Alpenglow => "alpenglow",
+            Mode::Crimson => "crimson",
             Mode::Landscape => "landscape",
             Mode::Ocean => "ocean",
             Mode::Space => "space",
@@ -139,6 +142,8 @@ impl Mode {
         Self::ALL.iter().position(|m| *m == self).unwrap_or(0)
     }
 
+    pub fn backdrop(self) -> bool { matches!(self, Mode::Crimson | Mode::Alpenglow) }
+
     /// Scenes viewed from a camera standing in the world (sky, moon, time of day).
     pub fn is_vista(self) -> bool {
         matches!(self, Mode::Landscape | Mode::Ocean)
@@ -152,7 +157,7 @@ pub fn step(mode: Mode, input: &FrameInput, state: &mut SceneState, out: &mut Fr
     unsafe {
         match mode {
             Mode::Object | Mode::Sculpture(_) => blood_step_scene(input, state, out),
-            Mode::Landscape | Mode::Ocean | Mode::Space | Mode::Alpenglow => blood_step_landscape(input, state, out),
+            Mode::Landscape | Mode::Ocean | Mode::Space | Mode::Alpenglow | Mode::Crimson => blood_step_landscape(input, state, out),
         }
     }
 }

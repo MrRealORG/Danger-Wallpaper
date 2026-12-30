@@ -312,7 +312,7 @@ type ModelTexture = Option<std::sync::Arc<mesh::GlbTexture>>;
 /// Geometry for the current settings: landscape, ocean, a planet, the user's .glb, or the knot.
 fn build_mesh(s: &Settings) -> (Option<PathBuf>, mesh::MeshData, ModelTexture) {
     match s.scene {
-        Mode::Alpenglow => (None, mesh::backdrop(), None),
+        Mode::Alpenglow | Mode::Crimson => (None, mesh::backdrop(), None),
         Mode::Landscape => {
             let m = mesh::landscape();
             log(&format!("landscape ready ({} triangles)", m.mesh_index_count / 3));

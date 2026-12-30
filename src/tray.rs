@@ -181,6 +181,7 @@ pub fn show_menu(hwnd: HWND, st: &MenuState) -> usize {
             w!("Pearl constellation"),
             w!("Ripple halo"),
             w!("Twisted ribbon"),
+            w!("Crimson"),
         ];
         for (i, m) in crate::scene::Mode::ALL.iter().enumerate() {
             let _ = AppendMenuW(scenes, check(*m == st.scene) | radio, CMD_SCENE + i, scene_names[i]);

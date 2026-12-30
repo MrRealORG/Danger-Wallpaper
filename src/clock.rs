@@ -35,6 +35,7 @@ pub struct Stamp {
     second: Option<u16>,
     date: Option<(u16, u16, u16)>,
     military: bool,
+    crimson: bool,
 }
 
 impl Stamp {
@@ -45,6 +46,7 @@ impl Stamp {
             second: s.clock_seconds.then_some(t.wSecond),
             date: s.clock_date.then_some((t.wDayOfWeek, t.wMonth, t.wDay)),
             military: s.clock_24h,
+            crimson: s.scene == crate::scene::Mode::Crimson,
         }
     }
     fn time(self) -> String {
@@ -59,6 +61,7 @@ impl Stamp {
 pub struct Face {
     font: Font,
     pixels: Vec<u8>,
+    condensed: Vec<(fontdue::Metrics, Vec<u8>)>,
     digits: Vec<(fontdue::Metrics, Vec<u8>)>,
 }
 
@@ -67,7 +70,8 @@ impl Face {
         let font = Font::from_bytes(include_bytes!("../assets/fonts/Manrope.ttf").as_slice(), FontSettings::default())
             .expect("bundled font");
         let digits = "0123456789:".chars().map(|ch| font.rasterize(ch, 414.)).collect();
-        Self { font, pixels: vec![0; WIDTH * HEIGHT], digits }
+        let condensed = Vec::new();
+        Self { font, condensed, pixels: vec![0; WIDTH * HEIGHT], digits }
     }
 
     fn line(&mut self, text: &str, size: f32, center: i32, baseline: i32) {
@@ -95,7 +99,12 @@ impl Face {
         self.pixels.fill(0);
         let time = stamp.time();
         let ids = time.bytes().map(|ch| (ch - b'0') as usize);
-        let gap = 19;
+        if stamp.crimson && self.condensed.is_empty() {
+            let font = Font::from_bytes(include_bytes!("../assets/fonts/Anton.ttf").as_slice(), FontSettings::default()).expect("Anton");
+            self.condensed = "0123456789:".chars().map(|ch| font.rasterize(ch, 354.)).collect();
+        }
+        if stamp.crimson { std::mem::swap(&mut self.digits, &mut self.condensed); }
+        let gap = if stamp.crimson { 15 } else { 19 };
         let width = ids.clone().map(|i| self.digits[i].0.width as i32 + gap).sum::<i32>() - gap;
         let mut x = (WIDTH as i32 - width) / 2 - if stamp.second.is_some() { 70 } else { 0 };
         // Place by ink bounds so that a narrow 1 never leaves a hole next to the colon.
@@ -121,6 +130,7 @@ impl Face {
             x += m.width as i32 + gap;
         }
         self.digits = digits;
+        if stamp.crimson { std::mem::swap(&mut self.digits, &mut self.condensed); }
         if let Some(ss) = stamp.second {
             self.line(&format!("{ss:02}"), 98., x + 65, 408);
         }
@@ -141,7 +151,11 @@ impl Face {
                 "November",
                 "December",
             ][month as usize];
-            self.line(&format!("{weekday}, {month} {day}"), 48., 768, 68);
+            if stamp.crimson {
+                self.line(&format!("{}, {day} {}", &weekday[..3], &month[..3]), 45., 768, 68);
+            } else {
+                self.line(&format!("{weekday}, {month} {day}"), 48., 768, 68);
+            }
         }
         // A separate strip for the preview button, outside the clock sample rect.
         self.line("Lock PC", 45., 768, 487);

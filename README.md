@@ -1,4 +1,4 @@
-# Danger Wallpaper 0.9.3
+# Danger Wallpaper 0.9.4
 
 Ultra-light native 3D live wallpaper for Windows 10/11. Rust host (Win32 + Direct3D 11) and a
 pure-math scene core written in Blood, joined by a flat C ABI.
@@ -8,6 +8,10 @@ pure-math scene core written in Blood, joined by a flat C ABI.
 Exit any running copy from the tray before upgrading. Run **blood-wallpaper.exe**.
 Manual launches open Settings. **Start with Windows** runs quietly in the tray.
 When upgrading from an older startup entry, switch it off and on once to update its path.
+
+## Crimson
+
+Choose Crimson in Settings or import [Crimson](examples/Crimson.wallpeper) with 0.9.4. The original manga portrait sits in front of the clock. The condensed numerals use [Anton](assets/fonts/Anton-OFL.txt).
 
 ## Still
 

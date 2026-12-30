@@ -25,7 +25,7 @@ jobs:
         run: |
           New-Item -ItemType Directory dist | Out-Null
           Copy-Item target/release/blood-wallpaper.exe dist/
-          Copy-Item README.md, assets/fonts/OFL.txt, assets/space/CREDITS.txt dist/
+          Copy-Item README.md, assets/fonts/OFL.txt, assets/fonts/Anton-OFL.txt, assets/space/CREDITS.txt dist/
           Compress-Archive -Path dist/* -DestinationPath blood-wallpaper-windows-x64.zip
       - uses: actions/upload-artifact@v4
         with:

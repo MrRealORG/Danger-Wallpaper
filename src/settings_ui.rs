@@ -142,7 +142,8 @@ unsafe fn replace_bitmap(handle: isize) {
     }
 }
 
-const SCENES: [(&str, Mode); 11] = [
+const SCENES: [(&str, Mode); 12] = [
+    ("Crimson", Mode::Crimson),
     ("Alpenglow", Mode::Alpenglow),
     ("Moonlit Mountains", Mode::Landscape),
     ("Moonlit Ocean", Mode::Ocean),
@@ -470,6 +471,7 @@ unsafe fn sync_controls(hwnd: HWND, s: &Settings) {
     row(ID_MSAA, 380, !photo);
     enabled(ID_RESET, vista);
     let tip = match s.scene {
+        Mode::Crimson => "The portrait overlaps the live clock. Adjust Clock size to change how much of the digits show.",
         Mode::Alpenglow => "The peak overlaps the clock at standard and large sizes. Turn off drifting clouds for a still foreground.",
         Mode::Landscape | Mode::Ocean => "Drag the moon to change the lighting. Choose Digital 3D to move the clock behind the scenery.",
         Mode::Space => "Drag to spin the globe. Choose the Moon to show its current phase or set your own.",

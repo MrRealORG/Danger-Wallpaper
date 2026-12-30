@@ -272,7 +272,7 @@ fn create_swapchain(device: &ID3D11Device, hwnd: HWND, w: u32, h: u32) -> window
 impl Renderer {
     pub fn new(hwnd: HWND, framing: Framing, look: &Look, msaa_request: u32, mesh: &MeshData) -> windows::core::Result<Self> {
         let (device, ctx) = create_device()?;
-        let msaa = if look.scene == crate::scene::Mode::Alpenglow { 1 } else { pick_msaa(&device, msaa_request) };
+        let msaa = if look.scene.backdrop() { 1 } else { pick_msaa(&device, msaa_request) };
         let w = (framing.surface.right - framing.surface.left).max(1) as u32;
         let h = (framing.surface.bottom - framing.surface.top).max(1) as u32;
         let (swap, flip_model) = create_swapchain(&device, hwnd, w, h)?;
@@ -499,7 +499,7 @@ impl Renderer {
     /// Swap material / textures / colours / size without touching the device or swap chain.
     pub fn set_look(&mut self, look: &Look) -> windows::core::Result<()> {
         // Clock-only changes must not regenerate the procedural textures.
-        if (look.scene == crate::scene::Mode::Alpenglow) != (self.look.scene == crate::scene::Mode::Alpenglow)
+        if (look.scene.backdrop()) != (self.look.scene.backdrop())
             || look.material != self.look.material
             || look.matcap != self.look.matcap
             || look.normal_map != self.look.normal_map
@@ -511,8 +511,8 @@ impl Renderer {
             self.normal = normal;
         }
         if look.scene != self.look.scene {
-            let count = if look.scene == crate::scene::Mode::Alpenglow { 1 } else { pick_msaa(&self.device, self.msaa_request) };
-            if count != self.msaa || (look.scene == crate::scene::Mode::Alpenglow) != self.dsv.is_none() {
+            let count = if look.scene.backdrop() { 1 } else { pick_msaa(&self.device, self.msaa_request) };
+            if count != self.msaa || (look.scene.backdrop()) != self.dsv.is_none() {
                 self.msaa = count;
                 self.create_targets(look.scene)?;
             }
@@ -672,7 +672,7 @@ impl Renderer {
             self.back = Some(back);
 
             // A single photo triangle has no depth competition.
-            if scene == crate::scene::Mode::Alpenglow {
+            if scene.backdrop() {
                 self.dsv = None;
             } else {
                 let mut depth_tex = None;
@@ -867,7 +867,7 @@ impl Renderer {
                     atmo: [info.atmo[0], info.atmo[1], info.atmo[2], if space { info.atmo_strength } else { 0.0 }],
                 }
             }
-            crate::scene::Mode::Landscape | crate::scene::Mode::Ocean | crate::scene::Mode::Alpenglow => {
+            crate::scene::Mode::Landscape | crate::scene::Mode::Ocean | crate::scene::Mode::Alpenglow | crate::scene::Mode::Crimson => {
                 let ocean = self.look.scene == crate::scene::Mode::Ocean;
                 let sky = self.look.sky;
                 let (xs, ys, oy) = vista_proj(aspect);
@@ -888,7 +888,7 @@ impl Renderer {
                     rim_color: with_a(self.look.rim_color.unwrap_or(sky.light), nstr),
                     screen: [sw, sh, 1.0 / sw, 1.0 / sh],
                     scene: [
-                        if self.look.scene == crate::scene::Mode::Alpenglow { 4.0 } else { mode },
+                        if self.look.scene == crate::scene::Mode::Crimson { 5.0 } else if self.look.scene.backdrop() { 4.0 } else { mode },
                         crate::mesh::MOON_UV_TAG * 0.5,
                         far,
                         eye_h,
@@ -1069,6 +1069,7 @@ fn pick_msaa(device: &ID3D11Device, request: u32) -> u32 {
 fn albedo_key(look: &Look) -> String {
     match look.scene {
         crate::scene::Mode::Alpenglow => "alpenglow".into(),
+        crate::scene::Mode::Crimson => "crimson".into(),
         crate::scene::Mode::Space => format!("body:{}", look.body.name()),
         crate::scene::Mode::Landscape | crate::scene::Mode::Ocean => "moon:1024".into(),
         crate::scene::Mode::Object | crate::scene::Mode::Sculpture(_) => match &look.model_texture {
@@ -1088,6 +1089,11 @@ fn make_albedo(
     let black = || Renderer::texture_rect(device, 1, 1, &[vec![0u8, 0, 0, 0]]);
     let upload = |img: &crate::imaging::Image| Renderer::texture_with_gpu_mips(device, ctx, img.width, img.height, &img.rgba);
     let body = match look.scene {
+        crate::scene::Mode::Crimson => {
+            let img = crate::imaging::load_bytes(include_bytes!("../assets/crimson.png"),2048)
+                .map_err(|e| windows::core::Error::new(windows::Win32::Foundation::E_FAIL,e))?;
+            return Ok((upload(&img)?,black()?));
+        }
         crate::scene::Mode::Alpenglow => {
             let img = crate::imaging::alpenglow()?;
             return Ok((Renderer::texture_rect(device, img.width, img.height, &[img.rgba])?, black()?));
@@ -1125,7 +1131,7 @@ fn make_textures(
     ctx: &ID3D11DeviceContext,
     look: &Look,
 ) -> windows::core::Result<(ID3D11ShaderResourceView, ID3D11ShaderResourceView)> {
-    if look.scene == crate::scene::Mode::Alpenglow {
+    if look.scene.backdrop() {
         let empty = Renderer::texture_rect(device, 1, 1, &[vec![0; 4]])?;
         return Ok((empty.clone(), empty));
     }
@@ -1224,7 +1230,7 @@ mod tests {
             let (_, mesh, _) = crate::build_mesh(&settings);
             renderer.upload_mesh(&mesh)?;
             renderer.set_look(&Look::from_settings(&settings))?;
-            assert_eq!(renderer.dsv.is_some(), mode != crate::scene::Mode::Alpenglow);
+            assert_eq!(renderer.dsv.is_some(), !mode.backdrop());
             assert_eq!(renderer.msaa(), if renderer.dsv.is_some() { pick_msaa(&renderer.device, 4) } else { 1 });
             let interact = crate::vista::Interact::new(mode, None, None);
             renderer.set_vista(&crate::vista_state(&settings, &interact))?;
@@ -1288,9 +1294,10 @@ mod tests {
             let dir=PathBuf::from(folder);
             let name = std::env::var("DEMO_NAME").unwrap_or_else(|_|"Moonveil".into());
             let (s, obj)=crate::pack::unpack(&std::fs::read(dir.join(format!("{name}.wallpeper"))).unwrap()).unwrap();
-            renderer.upload_mesh(&crate::mesh::obj(&obj.unwrap()).unwrap())?;
+            let mesh = match obj { Some(data) => crate::mesh::obj(&data).unwrap(), None => crate::build_mesh(&s).1 };
+            renderer.upload_mesh(&mesh)?;
             renderer.set_look(&Look::from_settings(&s))?;
-            for (suffix,w,h,hide) in [("preview",1920,1080,false),("4K",3840,2160,true)]{
+            for (suffix,w,h,hide) in [("preview",1920,1080,false),("4K",3840,2160,true),("phone",1290,2796,true),("portrait",1080,2340,false)]{
                 renderer.resize(frame(w,h))?;
                 renderer.display(&s,lock_screen::Motion::default(),hide)?;
                 renderer.draw(&u)?;
