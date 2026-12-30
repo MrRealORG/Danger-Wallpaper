@@ -25,7 +25,12 @@ jobs:
         run: |
           New-Item -ItemType Directory dist | Out-Null
           Copy-Item target/release/blood-wallpaper.exe dist/
-          Copy-Item README.md, assets/fonts/OFL.txt, assets/fonts/Anton-OFL.txt, assets/space/CREDITS.txt dist/
+          Copy-Item START.txt, PACKS.md, README.md, assets/fonts/OFL.txt, assets/fonts/Anton-OFL.txt, assets/space/CREDITS.txt dist/
+          Copy-Item examples dist/examples -Recurse
+          Copy-Item assets/wallpapers dist/Wallpapers -Recurse
+          Copy-Item assets/alpenglow.png dist/Wallpapers/Alpenglow.png
+          if ((Get-ChildItem dist/examples/*.wallpeper).Count -lt 7) { throw "Missing packs" }
+          if ((Get-ChildItem dist/Wallpapers/*.png).Count -lt 8) { throw "Missing wallpapers" }
           Compress-Archive -Path dist/* -DestinationPath blood-wallpaper-windows-x64.zip
       - uses: actions/upload-artifact@v4
         with:
@@ -38,3 +43,6 @@ jobs:
           files: |
             dist/blood-wallpaper.exe
             blood-wallpaper-windows-x64.zip
+            assets/wallpapers/Lagoon.png
+            assets/wallpapers/Ember.png
+            assets/wallpapers/Sora.png

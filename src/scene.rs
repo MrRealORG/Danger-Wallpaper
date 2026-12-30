@@ -96,11 +96,17 @@ pub enum Mode {
     Space,
     Alpenglow,
     Crimson,
+    Lagoon,
+    Sora,
+    Ember,
+    Still,
+    Moonveil,
+    Opal,
     Sculpture(Shape),
 }
 
 impl Mode {
-    pub const ALL: [Mode; 12] = [
+    pub const ALL: [Mode; 18] = [
         Mode::Alpenglow,
         Mode::Landscape,
         Mode::Ocean,
@@ -113,12 +119,24 @@ impl Mode {
         Mode::Sculpture(Shape::Ripple),
         Mode::Sculpture(Shape::Twist),
         Mode::Crimson,
+        Mode::Lagoon,
+        Mode::Sora,
+        Mode::Ember,
+        Mode::Still,
+        Mode::Moonveil,
+        Mode::Opal,
     ];
 
     pub fn name(self) -> &'static str {
         match self {
             Mode::Alpenglow => "alpenglow",
             Mode::Crimson => "crimson",
+            Mode::Lagoon => "lagoon",
+            Mode::Sora => "sora",
+            Mode::Ember => "ember",
+            Mode::Still => "still",
+            Mode::Moonveil => "moonveil",
+            Mode::Opal => "opal",
             Mode::Landscape => "landscape",
             Mode::Ocean => "ocean",
             Mode::Space => "space",
@@ -142,7 +160,7 @@ impl Mode {
         Self::ALL.iter().position(|m| *m == self).unwrap_or(0)
     }
 
-    pub fn backdrop(self) -> bool { matches!(self, Mode::Crimson | Mode::Alpenglow) }
+    pub fn backdrop(self) -> bool { matches!(self, Mode::Crimson | Mode::Alpenglow | Mode::Lagoon | Mode::Sora | Mode::Ember) }
 
     /// Scenes viewed from a camera standing in the world (sky, moon, time of day).
     pub fn is_vista(self) -> bool {
@@ -156,8 +174,8 @@ pub fn step(mode: Mode, input: &FrameInput, state: &mut SceneState, out: &mut Fr
     // SAFETY: all three pointers come from live references with C layout.
     unsafe {
         match mode {
-            Mode::Object | Mode::Sculpture(_) => blood_step_scene(input, state, out),
-            Mode::Landscape | Mode::Ocean | Mode::Space | Mode::Alpenglow | Mode::Crimson => blood_step_landscape(input, state, out),
+            Mode::Object | Mode::Sculpture(_) | Mode::Still | Mode::Moonveil | Mode::Opal => blood_step_scene(input, state, out),
+            Mode::Landscape | Mode::Ocean | Mode::Space | Mode::Alpenglow | Mode::Crimson | Mode::Lagoon | Mode::Sora | Mode::Ember => blood_step_landscape(input, state, out),
         }
     }
 }

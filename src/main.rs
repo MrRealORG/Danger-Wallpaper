@@ -312,7 +312,7 @@ type ModelTexture = Option<std::sync::Arc<mesh::GlbTexture>>;
 /// Geometry for the current settings: landscape, ocean, a planet, the user's .glb, or the knot.
 fn build_mesh(s: &Settings) -> (Option<PathBuf>, mesh::MeshData, ModelTexture) {
     match s.scene {
-        Mode::Alpenglow | Mode::Crimson => (None, mesh::backdrop(), None),
+        Mode::Alpenglow | Mode::Crimson | Mode::Lagoon | Mode::Sora | Mode::Ember => (None, mesh::backdrop(), None),
         Mode::Landscape => {
             let m = mesh::landscape();
             log(&format!("landscape ready ({} triangles)", m.mesh_index_count / 3));
@@ -325,6 +325,16 @@ fn build_mesh(s: &Settings) -> (Option<PathBuf>, mesh::MeshData, ModelTexture) {
         }
         Mode::Space => (None, mesh::space_body(s.body.info().ring), None),
         Mode::Sculpture(shape) => (None, mesh::sculpture::build(shape), None),
+        Mode::Still | Mode::Moonveil | Mode::Opal => {
+            let pack: &[u8] = match s.scene {
+                Mode::Still => include_bytes!("../examples/Still.wallpeper"),
+                Mode::Moonveil => include_bytes!("../examples/Moonveil.wallpeper"),
+                Mode::Opal => include_bytes!("../examples/Opal.wallpeper"),
+                _ => unreachable!(),
+            };
+            let geometry = pack::unpack(pack).ok().and_then(|(_,obj)|obj).and_then(|text|mesh::obj(&text).ok());
+            (None, geometry.unwrap_or_else(mesh::torus_knot), None)
+        }
         Mode::Object => {
             let path = find_model(&s.model);
             let (m, t) = load_mesh(path.as_deref());
@@ -1020,7 +1030,7 @@ fn run() -> windows::core::Result<()> {
             settings_stamp = file_stamp(&settings_file);
         }
         match settings.scene {
-            Mode::Object | Mode::Sculpture(_) => vista::apply_spin(&mut uniforms.model_matrix, interact.yaw + motion.accents[3], interact.pitch - motion.accents[3]*0.34),
+            Mode::Object | Mode::Sculpture(_) | Mode::Still | Mode::Moonveil | Mode::Opal => vista::apply_spin(&mut uniforms.model_matrix, interact.yaw + motion.accents[3], interact.pitch - motion.accents[3]*0.34),
             Mode::Space => {
                 space_model(&mut uniforms.model_matrix, settings.body, scene_time as f32, interact.yaw, interact.pitch);
                 let mut v = renderer::Vista::default();

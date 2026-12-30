@@ -795,7 +795,7 @@ impl Renderer {
         let aspect = sw / sh;
 
         let cam = match self.look.scene {
-            crate::scene::Mode::Object | crate::scene::Mode::Sculpture(_) | crate::scene::Mode::Space => {
+            crate::scene::Mode::Object | crate::scene::Mode::Sculpture(_) | crate::scene::Mode::Still | crate::scene::Mode::Moonveil | crate::scene::Mode::Opal | crate::scene::Mode::Space => {
                 let space = self.look.scene == crate::scene::Mode::Space;
                 // Object (unit sphere, diameter 2) fills `object_size` of the primary monitor's height;
                 // a planet fills `body_size` (above 1 it overflows the screen for a true close-up).
@@ -867,7 +867,7 @@ impl Renderer {
                     atmo: [info.atmo[0], info.atmo[1], info.atmo[2], if space { info.atmo_strength } else { 0.0 }],
                 }
             }
-            crate::scene::Mode::Landscape | crate::scene::Mode::Ocean | crate::scene::Mode::Alpenglow | crate::scene::Mode::Crimson => {
+            crate::scene::Mode::Landscape | crate::scene::Mode::Ocean | crate::scene::Mode::Alpenglow | crate::scene::Mode::Crimson | crate::scene::Mode::Lagoon | crate::scene::Mode::Sora | crate::scene::Mode::Ember => {
                 let ocean = self.look.scene == crate::scene::Mode::Ocean;
                 let sky = self.look.sky;
                 let (xs, ys, oy) = vista_proj(aspect);
@@ -888,7 +888,13 @@ impl Renderer {
                     rim_color: with_a(self.look.rim_color.unwrap_or(sky.light), nstr),
                     screen: [sw, sh, 1.0 / sw, 1.0 / sh],
                     scene: [
-                        if self.look.scene == crate::scene::Mode::Crimson { 5.0 } else if self.look.scene.backdrop() { 4.0 } else { mode },
+                        match self.look.scene {
+                            crate::scene::Mode::Alpenglow => 4.,
+                            crate::scene::Mode::Crimson => 5.,
+                            crate::scene::Mode::Ember => 7.,
+                            crate::scene::Mode::Lagoon | crate::scene::Mode::Sora => 6.,
+                            _ => mode,
+                        },
                         crate::mesh::MOON_UV_TAG * 0.5,
                         far,
                         eye_h,
@@ -1069,10 +1075,11 @@ fn pick_msaa(device: &ID3D11Device, request: u32) -> u32 {
 fn albedo_key(look: &Look) -> String {
     match look.scene {
         crate::scene::Mode::Alpenglow => "alpenglow".into(),
+        crate::scene::Mode::Lagoon | crate::scene::Mode::Sora | crate::scene::Mode::Ember => look.scene.name().into(),
         crate::scene::Mode::Crimson => "crimson".into(),
         crate::scene::Mode::Space => format!("body:{}", look.body.name()),
         crate::scene::Mode::Landscape | crate::scene::Mode::Ocean => "moon:1024".into(),
-        crate::scene::Mode::Object | crate::scene::Mode::Sculpture(_) => match &look.model_texture {
+        crate::scene::Mode::Object | crate::scene::Mode::Sculpture(_) | crate::scene::Mode::Still | crate::scene::Mode::Moonveil | crate::scene::Mode::Opal => match &look.model_texture {
             Some(t) => format!("glb:{:p}", std::sync::Arc::as_ptr(t)),
             None => "none".into(),
         },
@@ -1089,8 +1096,14 @@ fn make_albedo(
     let black = || Renderer::texture_rect(device, 1, 1, &[vec![0u8, 0, 0, 0]]);
     let upload = |img: &crate::imaging::Image| Renderer::texture_with_gpu_mips(device, ctx, img.width, img.height, &img.rgba);
     let body = match look.scene {
-        crate::scene::Mode::Crimson => {
-            let img = crate::imaging::load_bytes(include_bytes!("../assets/crimson.png"),2048)
+        crate::scene::Mode::Crimson | crate::scene::Mode::Lagoon | crate::scene::Mode::Sora | crate::scene::Mode::Ember => {
+            let bytes: &[u8] = match look.scene {
+                crate::scene::Mode::Lagoon => include_bytes!("../assets/wallpapers/Lagoon.png"),
+                crate::scene::Mode::Sora => include_bytes!("../assets/wallpapers/Sora.png"),
+                crate::scene::Mode::Ember => include_bytes!("../assets/wallpapers/Ember.png"),
+                _ => include_bytes!("../assets/crimson.png"),
+            };
+            let img = crate::imaging::load_bytes(bytes,2048)
                 .map_err(|e| windows::core::Error::new(windows::Win32::Foundation::E_FAIL,e))?;
             return Ok((upload(&img)?,black()?));
         }
@@ -1100,7 +1113,7 @@ fn make_albedo(
         }
         crate::scene::Mode::Space => Some((look.body, 2048)),
         crate::scene::Mode::Landscape | crate::scene::Mode::Ocean => Some((crate::space::Body::Moon, 1024)),
-        crate::scene::Mode::Object | crate::scene::Mode::Sculpture(_) => None,
+        crate::scene::Mode::Object | crate::scene::Mode::Sculpture(_) | crate::scene::Mode::Still | crate::scene::Mode::Moonveil | crate::scene::Mode::Opal => None,
     };
     if let Some((b, edge)) = body {
         match crate::space::textures(b, edge) {

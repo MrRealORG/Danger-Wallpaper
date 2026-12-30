@@ -242,7 +242,7 @@ impl Settings {
                 self.moon_mountains = moon;
                 self.clock_mountains = clock;
             }
-            crate::scene::Mode::Object | crate::scene::Mode::Sculpture(_) | crate::scene::Mode::Space | crate::scene::Mode::Alpenglow | crate::scene::Mode::Crimson => {}
+            crate::scene::Mode::Object | crate::scene::Mode::Sculpture(_) | crate::scene::Mode::Space | crate::scene::Mode::Alpenglow | crate::scene::Mode::Crimson | crate::scene::Mode::Lagoon | crate::scene::Mode::Sora | crate::scene::Mode::Ember | crate::scene::Mode::Still | crate::scene::Mode::Moonveil | crate::scene::Mode::Opal => {}
         }
     }
 

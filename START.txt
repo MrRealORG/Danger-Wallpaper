@@ -1,0 +1,16 @@
+Danger Wallpaper 0.10.0 | Windows 10/11 x64
+
+Exit your old copy from the system tray. Extract the ZIP into a writable folder.
+Run blood-wallpaper.exe and choose a scene under Settings > Wallpaper.
+The standalone EXE also includes the full menu.
+
+For a plain desktop, open the Wallpapers folder, right-click a PNG and choose
+Set as desktop background. No app is needed for these images.
+
+For the original looks, use Settings > Import and select a .wallpeper file
+in examples. Export first if you want to keep your current design.
+Lagoon, Sora and Ember presets start with Desktop clock turned off.
+
+Ctrl + Alt + L opens the live clock. Esc returns to your desktop.
+Win + L locks Windows securely. Windows manages sign-in and its own clock.
+The EXE is unsigned.

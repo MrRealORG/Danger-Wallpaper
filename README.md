@@ -1,25 +1,31 @@
-# Danger Wallpaper 0.9.4
+# Danger Wallpaper 0.10.0
 
 Ultra-light native 3D live wallpaper for Windows 10/11. Rust host (Win32 + Direct3D 11) and a
 pure-math scene core written in Blood, joined by a flat C ABI.
 
-[Download the published 0.8 Windows x64 EXE](https://github.com/MrRealORG/Danger-Wallpaper/releases/download/v0.8.0/blood-wallpaper.exe) · [Releases](https://github.com/MrRealORG/Danger-Wallpaper/releases)
+[Windows x64 EXE](https://github.com/MrRealORG/Danger-Wallpaper/releases/download/v0.10.0/blood-wallpaper.exe) · [Full wallpaper ZIP](https://github.com/MrRealORG/Danger-Wallpaper/releases/download/v0.10.0/blood-wallpaper-windows-x64.zip) · [Releases](https://github.com/MrRealORG/Danger-Wallpaper/releases)
 
 Exit any running copy from the tray before upgrading. Run **blood-wallpaper.exe**.
 Manual launches open Settings. **Start with Windows** runs quietly in the tray.
 When upgrading from an older startup entry, switch it off and on once to update its path.
 
-## Crimson
+## Wallpaper collection
 
-Choose Crimson in Settings or import [Crimson](examples/Crimson.wallpeper) with 0.9.4. The original manga portrait sits in front of the clock. The condensed numerals use [Anton](assets/fonts/Anton-OFL.txt).
+Choose a design in **Settings → Wallpaper → Scene**. Both downloads include all 18 scene choices in the EXE.
+The ZIP adds seven editable presets in `examples` and eight ordinary PNG wallpapers in `Wallpapers`.
+Right-click any PNG in Windows to use it without running the app.
 
-## Still
+| [Lagoon](assets/wallpapers/Lagoon.png) | [Sora](assets/wallpapers/Sora.png) | [Ember](assets/wallpapers/Ember.png) |
+|---|---|---|
+| ![Turquoise coastline](assets/wallpapers/Lagoon.png) | ![Misty forest ridges](assets/wallpapers/Sora.png) | ![Desert sunset](assets/wallpapers/Ember.png) |
 
-Import [Still](examples/Still.wallpeper) with 0.9.3 for a silver clock behind three graphite ridges. The dune0, dune1 and dune2 OBJ materials select the animated surfaces.
+Use **Import** to restore the original colors and clock settings from the [presets](examples).
+The three new landscape presets turn off the desktop clock. You can enable it again in Settings.
 
-## Moonveil
-
-Import [Moonveil](examples/Moonveil.wallpeper) with build 0.9.2 to load the complete floating temple scene. The OBJ uses material names veil0 through veil12 to select the landscape shader. The camera drifts with the cursor and keeps the skyline level. Older builds show the raw mesh in a single material.
+- **Crimson** layers a manga portrait over the time, set in [Anton](assets/fonts/Anton-OFL.txt).
+- **Still** places a silver clock behind graphite ridges.
+- **Moonveil** moves through floating temples, cherry blossoms and waterfalls.
+- **Opal** is a faceted sculpture you can spin by dragging the desktop.
 
 ## Live clock animation
 

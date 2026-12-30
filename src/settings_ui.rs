@@ -142,7 +142,13 @@ unsafe fn replace_bitmap(handle: isize) {
     }
 }
 
-const SCENES: [(&str, Mode); 12] = [
+const SCENES: [(&str, Mode); 18] = [
+    ("Lagoon", Mode::Lagoon),
+    ("Sora", Mode::Sora),
+    ("Ember", Mode::Ember),
+    ("Still", Mode::Still),
+    ("Moonveil", Mode::Moonveil),
+    ("Opal", Mode::Opal),
     ("Crimson", Mode::Crimson),
     ("Alpenglow", Mode::Alpenglow),
     ("Moonlit Mountains", Mode::Landscape),
@@ -456,8 +462,8 @@ unsafe fn sync_controls(hwnd: HWND, s: &Settings) {
     };
     let vista = s.scene.is_vista();
     let space = s.scene == Mode::Space;
-    let photo = s.scene == Mode::Alpenglow;
-    let object = matches!(s.scene, Mode::Object | Mode::Sculpture(_));
+    let photo = s.scene.backdrop();
+    let object = matches!(s.scene, Mode::Object | Mode::Opal | Mode::Sculpture(_));
     row(ID_SKY, 84, vista);
     row(ID_MATERIAL, 84, object);
     row(ID_SIZE, 120, object);
@@ -466,11 +472,14 @@ unsafe fn sync_controls(hwnd: HWND, s: &Settings) {
     let moon = space && s.body == crate::space::Body::Moon;
     row(ID_PHASE, if moon { 156 } else { 120 }, vista || moon);
     place(ID_STARS, 418, if moon { 192 } else { 156 }, vista || space);
-    place(ID_CLOUDS, if photo { 418 } else { 606 }, if photo { 84 } else { 156 }, vista || photo);
+    place(ID_CLOUDS, if photo { 418 } else { 606 }, if photo { 84 } else { 156 }, vista || s.scene == Mode::Alpenglow);
     place(ID_AURORA, 418, 184, vista);
     row(ID_MSAA, 380, !photo);
     enabled(ID_RESET, vista);
     let tip = match s.scene {
+        Mode::Sora | Mode::Ember | Mode::Lagoon => "Turn off Desktop clock for a plain wallpaper. The live clock remains available.",
+        Mode::Moonveil | Mode::Still => "Move the pointer across the desktop to shift the perspective.",
+        Mode::Opal => "Drag on the desktop to rotate the knot.",
         Mode::Crimson => "The portrait overlaps the live clock. Adjust Clock size to change how much of the digits show.",
         Mode::Alpenglow => "The peak overlaps the clock at standard and large sizes. Turn off drifting clouds for a still foreground.",
         Mode::Landscape | Mode::Ocean => "Drag the moon to change the lighting. Choose Digital 3D to move the clock behind the scenery.",

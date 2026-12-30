@@ -659,7 +659,7 @@ float3 typography(float3 col, float2 pixel, float foreground)
         float anchor = clamp(.402 - 151.*scale, .25, .318);
         pt.y = (uv.y-anchor-accents.x)/scale + 259.;
     }
-    if (scene.x > 4.5) {
+    if (scene.x > 4.5 && scene.x < 5.5) {
         float size = min(display.y,1.32);
         scale=min(.00105*size,aspect*(display.x>2.5 ? .00081 : .00114));
         float height=lerp(.00083,.00104,smoothstep(.62,1.7,aspect))*size;
@@ -693,7 +693,8 @@ float3 typography(float3 col, float2 pixel, float foreground)
             ink = float3(.944,.964,.992);
             density = .86-.34*saturate((pt.y-104.)/306.);
         }
-        if (scene.x>4.5) { ink=float3(1.,.995,.965); density=1.; }
+        if (scene.x>6.5) { ink=float3(.23,.07,.09); density=.9; }
+        else if (scene.x>4.5) { ink=float3(1.,.995,.965); density=1.; }
         if (accents.z > 0.0001) {
             float glint = (pt.x + 0.46*pt.y - 1930*accents.y + 60)/120;
             float sheen = accents.z*exp2(-glint*glint);
@@ -847,7 +848,12 @@ float4 ps_main(VSOut i) : SV_Target
     }
     else if (i.kind > 0.5 && i.kind < 1.5)
     {
-        if (scene.x > 4.5) {
+        if (scene.x > 5.5) {
+            float aspect=screen.x/screen.y;
+            float2 crop=min(float2(1,1),float2(aspect/1.777,1.777/aspect));
+            float2 uv=(i.pos.xy*screen.zw-.5)*crop*(1.-.04*display.z)+.5;
+            col=albedo_tex.SampleLevel(lin_clamp,uv,max(0.,log2(941.*crop.y/screen.y))).rgb;
+        } else if (scene.x > 4.5) {
             float4 layer=crimson(i.pos.xy);
             col=layer.rgb;
             foreground=layer.a;
