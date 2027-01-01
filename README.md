@@ -1,10 +1,10 @@
 # Danger Wallpaper 0.10.0
 
-Free live wallpapers for Windows 10 and 11. Explore 18 scenes, spin 3D sculptures and tuck a live clock behind the scenery.
+Free live wallpapers for Windows 10 and 11. Explore 18 scenes, spin 3D sculptures, tuck a live clock behind the scenery and download twelve new 4K wallpapers.
 
 [![Danger Wallpaper desktop preview with a clock behind the Alpenglow peak](assets/homepage.webp)](https://mrrealorg.github.io/Danger-Wallpaper/)
 
-[Explore the website](https://mrrealorg.github.io/Danger-Wallpaper/) · [Installation guide](START.txt)
+[Explore the website](https://mrrealorg.github.io/Danger-Wallpaper/) · [4K wallpapers](https://mrrealorg.github.io/Danger-Wallpaper/wallpapers.html) · [Installation guide](START.txt)
 
 [Windows x64 EXE](https://raw.githubusercontent.com/MrRealORG/Danger-Wallpaper/1c5f44e66784fb5aae403dbe1abb68cacabd236e/blood-wallpaper.exe) · [Full wallpaper ZIP](https://raw.githubusercontent.com/MrRealORG/Danger-Wallpaper/1c5f44e66784fb5aae403dbe1abb68cacabd236e/blood-wallpaper-windows-x64.zip) · [Releases](https://github.com/MrRealORG/Danger-Wallpaper/releases)
 
@@ -15,12 +15,28 @@ When upgrading from an older startup entry, switch it off and on once to update 
 ## Wallpaper collection
 
 Choose a design in **Settings → Wallpaper → Scene**. Both downloads include all 18 scene choices in the EXE.
-The ZIP adds seven editable presets in `examples` and eight ordinary PNG wallpapers in `Wallpapers`.
+The ZIP adds seven editable presets in `examples` and twenty ordinary PNG wallpapers in `Wallpapers` — including twelve new 4K wallpapers.
 Right-click any PNG in Windows to use it without running the app.
 
 | [Lagoon](assets/wallpapers/Lagoon.png) | [Sora](assets/wallpapers/Sora.png) | [Ember](assets/wallpapers/Ember.png) |
 |---|---|---|
 | ![Turquoise coastline](assets/wallpapers/Lagoon.png) | ![Misty forest ridges](assets/wallpapers/Sora.png) | ![Desert sunset](assets/wallpapers/Ember.png) |
+
+### New 4K wallpapers
+
+[![Twelve new 4K wallpapers: Aurora Fjord, Sakura Dawn, Neon Rain, Cloud Sea, Bioluminescent Bay, Alpine Mirror, Lavender Dusk, Canyon River, Glacier Lagoon, Sky Islands, Obsidian Tide and Rainforest Falls](assets/wallpaper-pack.jpg)](https://mrrealorg.github.io/Danger-Wallpaper/wallpapers.html)
+
+Preview and download each one on the [4K wallpaper gallery](https://mrrealorg.github.io/Danger-Wallpaper/wallpapers.html).
+Every wallpaper below is a 3840 × 2160 PNG in [`assets/wallpapers`](assets/wallpapers).
+
+| Wallpaper | Scene | Wallpaper | Scene |
+|---|---|---|---|
+| [Aurora Fjord](assets/wallpapers/Aurora-Fjord-4K.png) | Arctic aurora over a mirror-still fjord | [Lavender Dusk](assets/wallpapers/Lavender-Dusk-4K.png) | Endless lavender rows at golden hour |
+| [Sakura Dawn](assets/wallpapers/Sakura-Dawn-4K.png) | Mount Fuji framed by cherry blossom at first light | [Canyon River](assets/wallpapers/Canyon-River-4K.png) | An emerald river winding through red sandstone |
+| [Neon Rain](assets/wallpapers/Neon-Rain-4K.png) | A rain-slick city avenue in cyan and magenta | [Glacier Lagoon](assets/wallpapers/Glacier-Lagoon-4K.png) | Blue icebergs on a mirror lagoon at sunset |
+| [Cloud Sea](assets/wallpapers/Cloud-Sea-4K.png) | Granite peaks above a rolling sea of clouds | [Sky Islands](assets/wallpapers/Sky-Islands-4K.png) | Floating ruins and waterfalls above the clouds |
+| [Bioluminescent Bay](assets/wallpapers/Bioluminescent-Bay-4K.png) | Glowing surf beneath the Milky Way | [Obsidian Tide](assets/wallpapers/Obsidian-Tide-4K.png) | Liquid obsidian ribbons laced with gold |
+| [Alpine Mirror](assets/wallpapers/Alpine-Mirror-4K.png) | Turquoise lake and larch gold under granite spires | [Rainforest Falls](assets/wallpapers/Rainforest-Falls-4K.png) | A rainforest waterfall with a rainbow in the mist |
 
 Use **Import** to restore the original colors and clock settings from the [presets](examples).
 The three new landscape presets turn off the desktop clock. You can enable it again in Settings.
@@ -251,6 +267,7 @@ src/clock.rs                 cached clock and date masks
 src/lock_screen.rs           native lock request, picture export, preview and reveal
 assets/fonts/                Manrope (Latin subset, weight 760) and SIL OFL 1.1
 assets/alpenglow.png         original AI-generated mountain wallpaper
+assets/wallpapers/           bundled PNG wallpapers, including twelve 4K wallpapers
 src/desktop.rs               0x052C WorkerW hook (Win10 + Win11 24H2 layouts)
 src/occlusion.rs             per-monitor coverage + fullscreen-app detection
 src/mesh.rs                  .glb loader, torus knot, procedural mountains, ocean, moon
