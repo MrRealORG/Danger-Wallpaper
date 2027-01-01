@@ -6,7 +6,7 @@ Free live wallpapers for Windows 10 and 11. Explore 18 scenes, spin 3D sculpture
 
 [Explore the website](https://mrrealorg.github.io/Danger-Wallpaper/) · [4K wallpapers](https://mrrealorg.github.io/Danger-Wallpaper/wallpapers.html) · [Installation guide](START.txt)
 
-[Windows x64 EXE](https://raw.githubusercontent.com/MrRealORG/Danger-Wallpaper/1c5f44e66784fb5aae403dbe1abb68cacabd236e/blood-wallpaper.exe) · [Full wallpaper ZIP](https://raw.githubusercontent.com/MrRealORG/Danger-Wallpaper/1c5f44e66784fb5aae403dbe1abb68cacabd236e/blood-wallpaper-windows-x64.zip) · [Releases](https://github.com/MrRealORG/Danger-Wallpaper/releases)
+[Windows x64 EXE](https://raw.githubusercontent.com/MrRealORG/Danger-Wallpaper/1c5f44e66784fb5aae403dbe1abb68cacabd236e/blood-wallpaper.exe) · [Full wallpaper ZIP](https://github.com/MrRealORG/Danger-Wallpaper/releases/download/v0.10.0/blood-wallpaper-windows-x64-20-wallpapers.zip) · [Releases](https://github.com/MrRealORG/Danger-Wallpaper/releases)
 
 Exit any running copy from the tray before upgrading. Run **blood-wallpaper.exe**.
 Manual launches open Settings. **Start with Windows** runs quietly in the tray.
