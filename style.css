@@ -27,7 +27,7 @@ h1 span{color:#ffb599}
 .actions{gap:12px}.actions a{height:54px;justify-content:center;padding:0 23px;gap:11px;font-weight:750;font-size:15px;white-space:nowrap}
 .primary{border-radius:99px;background:white;color:#0c1121}
 small{display:block;margin-top:15px;color:#c5cddd;font-size:12px}
-small a:hover,nav button:hover{text-decoration:underline}
+small a:hover,nav button:hover,nav a:not(.github):hover{text-decoration:underline}
 .gallery{width:min(38vw,560px);padding-bottom:6px}
 .controls{gap:10px;margin-bottom:16px}.name{font-weight:700;font-size:20px;letter-spacing:-.035em}
 #count{font-size:12px;margin-right:auto;color:#e2e7f1;letter-spacing:.06em}
@@ -47,7 +47,7 @@ dialog p{font-size:14px;color:#cdd6e8;margin-bottom:0}dialog a{text-decoration:u
 @media(max-width:900px){body{--pad:4.8vw}.gallery{width:36vw}.thumbs{gap:8px}.thumbs button{aspect-ratio:1}.actions a{padding:0 17px}.intro p{max-width:390px}}
 @media(max-width:760px),(max-aspect-ratio:4/5){
 body{--pad:6vw}.logo{font-size:16px;gap:5px}.logo svg{width:29px}
-header{font-size:12px;padding-top:22px}nav{gap:14px}.github{font-size:0;gap:0;padding:9px}
+header{font-size:12px;padding-top:22px}nav{gap:11px}.github{font-size:0;gap:0;padding:9px}.wide{display:none}
 .art{width:max(100%,147svh);left:45%}.stage:after{background:linear-gradient(#050c273d,transparent 19%,transparent 31%,#05091c77 46%,#050b19 82%)}
 .clock{font-size:min(10.6cqw,22vw);top:max(8cqw,85px)}
 .clock span{font-size:clamp(14px,1.25cqw,18px)}
